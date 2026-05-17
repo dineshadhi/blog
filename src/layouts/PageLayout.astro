@@ -13,13 +13,22 @@ const { title } = Astro.props.frontmatter;
         class="flex flex-col px-5 py-5 gap-5 max-w-5xl mx-auto sm:px-6 md:px-8 lg:px-12 xl:px-16"
     >
         <div class="flex flex-col gap-4">
-            <a
-                href="/"
-                class="underline decoration-solid"
-                style="color: rgb(255, 169, 69)"
-            >
-                Home
-            </a>
+            <div class="flex flex-wrap gap-4">
+                <a
+                    href="/"
+                    class="underline decoration-solid"
+                    style="color: rgb(255, 169, 69)"
+                >
+                    Home
+                </a>
+                <a
+                    href="/blog"
+                    class="underline decoration-solid"
+                    style="color: rgb(255, 169, 69)"
+                >
+                    Blog
+                </a>
+            </div>
             <BlogTitle title={title} />
         </div>
 

@@ -6,6 +6,7 @@ body {
     color: #e4e4e7;
     font-family:
         "Cousine Nerd Font", "Cousine", monospace, system-ui, sans-serif;
+    overflow-wrap: break-word;
 }
 
 /* Global font family */
@@ -48,10 +49,18 @@ p {
     margin-bottom: 1rem;
 }
 
+.copy,
+.prose p {
+    color: #d4d4d8;
+    font-size: 1rem;
+    line-height: 1.65;
+}
+
 /* Better link styling */
 a {
     text-decoration: none;
     color: inherit;
+    overflow-wrap: break-word;
 }
 
 a:hover {
@@ -60,14 +69,23 @@ a:hover {
 
 /* Responsive images */
 img {
+    display: block;
     max-width: 100%;
     height: auto;
+}
+
+iframe,
+video,
+canvas,
+svg {
+    max-width: 100%;
 }
 
 /* Better code block styling for mobile */
 pre,
 code {
     font-size: 0.9rem;
+    max-width: 100%;
     overflow-x: auto;
 }
 
@@ -109,7 +127,6 @@ code {
 
 .prose p {
     margin-bottom: 1.5rem;
-    line-height: 1.7;
 }
 
 .prose ul,
