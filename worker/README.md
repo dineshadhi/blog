@@ -1,0 +1,62 @@
+# The site's Worker, and Meet
+
+`personal-blog` is one Cloudflare Worker with the built Astro site (`dist/`) as
+its assets. It answers two hosts:
+
+| Host | What it serves |
+| --- | --- |
+| `dineshadhi.com` | The blog, straight from the assets, exactly as before. `/meet` and `/meet/<code>` redirect to the meet host. |
+| `meet.dineshadhi.com` | Meet: video calls over Media over QUIC. `/` starts or joins a meeting, `/<code>` is a meeting, `/api/meet…` is its API. Any other page redirects to the same path on `dineshadhi.com`. |
+
+Meet is ported from Moqqy Meet ([moqqy.com/meet](https://moqqy.com/meet),
+[github.com/dineshadhi/moqqy](https://github.com/dineshadhi/moqqy), MIT OR
+Apache-2.0) and restyled in the blog's design.
+
+| Path | What it is |
+| --- | --- |
+| `worker/index.js` | The Worker: picks the host, security headers for Meet, the relay URL, Turnstile |
+| `worker/meet.js` | The `/api/meet` routes and the `MeetRoom` Durable Object, one per meeting: who is in the call, what they publish, the chat |
+| `src/pages/meet/index.astro`, `src/layouts/MeetLayout.astro`, `src/styles/meet.css` | The meeting page, in the blog's header, footer and colours |
+| `public/meet/app/` | The app: home, pre-join preview, the call, chat (`meet.js`), and how tiles are sized (`fit.js`) |
+| `public/meet/moqqy/` | moqqy's browser MoQ client (draft-18 over WebTransport, WebCodecs video and Opus audio), copied unchanged |
+| `test/` | Unit tests (`npm test`) |
+| `e2e/meet.mjs` | Two people in one meeting in headless Chrome through `wrangler dev`, with screenshots |
+
+## How a call works
+
+Each meeting is one Durable Object, named by its code (nine letters like
+`kfr-tmb-wad`). Over a WebSocket it tells everyone who is in the call, whether
+their camera and microphone are on, which tracks they publish, and the chat.
+Pictures and sound never go through it: each person publishes them to the MoQ
+relay, and everyone subscribes to the others'.
+
+    meeting namespace       dineshadhi/meet/<code>
+    one person's namespace  dineshadhi/meet/<code>/<person>
+    their tracks            audio, video, screen
+
+The namespace starts with `dineshadhi/`, so these meetings never meet the ones
+on moqqy.com, even on the same relay with the same code.
+
+## Settings
+
+| Name | Kind | What it does |
+| --- | --- | --- |
+| `MEET_RELAY_BASE` | var, in `wrangler.jsonc` | The relay, `https://draft-18.cloudflare.mediaoverquic.com` |
+| `MEET_RELAY_TOKEN` | secret | A relay token that can publish and subscribe. Without it, calls have chat and presence but no video or sound. |
+| `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | secrets | A Turnstile widget for `meet.dineshadhi.com`. Creating a meeting needs a passing check; joining one needs nothing. Without them, people can join meetings but nobody can create one. |
+
+Set secrets in the dashboard (Workers & Pages > personal-blog > Settings >
+Variables and Secrets) or with `npx wrangler secret put <NAME>`. Deploys keep
+them.
+
+## Run it locally
+
+```sh
+npm test                 # unit tests
+npm run build            # the site, into dist/
+npx wrangler dev --local-upstream meet.dineshadhi.com   # Meet at http://localhost:8787
+node e2e/meet.mjs        # two people in one meeting, screenshots in ./meet-screenshots
+```
+
+`localhost` is a secure origin, so the camera and WebTransport work there
+without a certificate.

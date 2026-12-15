@@ -1,0 +1,50 @@
+name: Check
+
+# Runs on every pull request and push to main. It deploys nothing: Cloudflare's
+# own build deploys the site when main changes.
+#
+#   - unit tests for the Worker and Meet (node --test)
+#   - the Astro build
+#   - `wrangler deploy --dry-run`, which bundles the Worker and checks its config
+#   - Meet in headless Chrome: two people in one meeting through the real
+#     Durable Object under `wrangler dev`, with screenshots of each step kept
+#     as the meet-screenshots artifact. With the MEET_RELAY_TOKEN repository
+#     secret set, it also sends video and sound over MoQ both ways.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npx wrangler deploy --dry-run --outdir worker-bundle
+      - run: google-chrome --version
+      - run: node e2e/meet.mjs meet-screenshots
+        env:
+          MEET_RELAY_TOKEN: ${{ secrets.MEET_RELAY_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: meet-screenshots
+          path: meet-screenshots/
+          retention-days: 14

@@ -1,0 +1,42 @@
+---
+// The page shell for meet.dineshadhi.com: the same header, footer and styles
+// as BaseLayout, with links that point back to dineshadhi.com because this
+// page is served on its own subdomain. The call itself goes full screen.
+import '../styles/global.css';
+const { title } = Astro.props;
+const main = 'https://dineshadhi.com';
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="description" content="Video calls over Media over QUIC. Start a meeting, share the link, and talk. No sign-up." />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#141517" />
+    <link rel="canonical" href="https://meet.dineshadhi.com/" />
+    <link rel="icon" type="image/jpeg" sizes="48x48" href="/favicon.jpg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="modulepreload" href="/meet/moqqy/index.js" />
+    <title>{title}</title>
+    <script type="module" src="/meet/app/meet.js" is:inline></script>
+  </head>
+  <body class="meet">
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="shell">
+      <header class="site-header">
+        <a class="site-name" href={`${main}/`}>dineshadhi<span>.</span></a>
+        <nav aria-label="Main navigation">
+          <a href={`${main}/blog`}>Writing</a>
+          <a href="/" aria-current="page">Meet</a>
+          <a href={`${main}/chat`}>Book a call <span aria-hidden="true">↗</span></a>
+        </nav>
+      </header>
+      <main id="main" class="meet-main"><slot /></main>
+      <footer class="site-footer">
+        <div><a href="mailto:mail@dineshadhi.com">Email</a><a href="https://github.com/dineshadhi">GitHub</a><a href="https://x.com/dineshadhi_">X</a><a href="https://www.linkedin.com/in/dineshadhi/">LinkedIn</a></div>
+        <span>© {new Date().getFullYear()} Dinesh Adhithya</span>
+      </footer>
+    </div>
+  </body>
+</html>
