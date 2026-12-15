@@ -14,8 +14,11 @@ export { MeetRoom };
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    const meetUrl = new URL(request.url);
+    meetUrl.hostname = "meet.localhost";
+    const meetRequest = new Request(meetUrl, request);
     if (url.pathname === "/api/meet/config") {
-      const config = await (await worker.fetch(request, env, ctx)).json();
+      const config = await (await worker.fetch(meetRequest, env, ctx)).json();
       // The page runs Turnstile's always-pass test key; its token is not checked here.
       return Response.json({ ...config, create: { turnstileSiteKey: "1x00000000000000000000AA" } });
     }
@@ -25,9 +28,7 @@ export default {
       await room.fetch("https://room/create", { method: "POST", headers: { "X-Meet-Code": code } });
       return Response.json({ code, url: new URL(`/${code}`, url).toString() }, { status: 201 });
     }
-    const meetUrl = new URL(request.url);
-    meetUrl.hostname = "meet.localhost";
-    const response = await worker.fetch(new Request(meetUrl, request), env, ctx);
+    const response = await worker.fetch(meetRequest, env, ctx);
     // Keep redirects on the address the test opened.
     const location = response.headers.get("Location");
     if (location?.startsWith(`${meetUrl.origin}/`)) {

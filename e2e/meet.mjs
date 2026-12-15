@@ -27,7 +27,7 @@
 // Ported from Moqqy Meet's browser test (github.com/dineshadhi/moqqy).
 
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,12 +52,20 @@ await mkdir(OUT, { recursive: true });
 // --- The Worker, locally ------------------------------------------------
 
 const [cmd, ...cmdArgs] = (process.env.WRANGLER || "npx wrangler").split(" ");
-// The token goes in through a file that only this run can read, as a secret,
-// so wrangler shows it as hidden and it is never on a command line.
+// The token goes in as a secret through a .dev.vars file that only this run
+// can read, so wrangler shows it as hidden and it is never on a command line.
+// wrangler reads .dev.vars beside its config, so the test's config is copied
+// into a fresh folder with its paths made absolute.
 const secrets = await mkdtemp(join(tmpdir(), "meet-e2e-"));
-const envFile = join(secrets, "secrets.env");
-await writeFile(envFile, TOKEN ? `MEET_RELAY_TOKEN=${TOKEN}\n` : "", { mode: 0o600 });
-const wrangler = spawn(cmd, [...cmdArgs, "dev", "-c", join(HERE, "wrangler.meet.jsonc"), "--port", String(PORT), "--ip", "127.0.0.1", "--env-file", envFile], {
+const config = JSON.parse(
+  (await readFile(join(HERE, "wrangler.meet.jsonc"), "utf8")).replace(/^\s*\/\/.*$/gm, ""),
+);
+config.main = join(HERE, config.main);
+config.assets.directory = resolve(HERE, config.assets.directory);
+const configFile = join(secrets, "wrangler.json");
+await writeFile(configFile, JSON.stringify(config, null, 2));
+await writeFile(join(secrets, ".dev.vars"), TOKEN ? `MEET_RELAY_TOKEN=${TOKEN}\n` : "", { mode: 0o600 });
+const wrangler = spawn(cmd, [...cmdArgs, "dev", "-c", configFile, "--port", String(PORT), "--ip", "127.0.0.1"], {
   cwd: resolve(HERE, ".."),
   stdio: ["ignore", "pipe", "pipe"],
   env: { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" },
