@@ -1,44 +1,33 @@
 ---
-export interface Props {
-    title: string;
-}
-
+import '../styles/global.css';
 const { title } = Astro.props;
+const path = Astro.url.pathname;
 ---
-
 <!doctype html>
 <html lang="en">
-    <head>
-        <meta charset="UTF-8" />
-        <meta name="description" content="Dinesh Adhithya's Blog" />
-        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-        <title>{title}</title>
-    </head>
-    <body>
-        <main>
-            <slot />
-        </main>
-    </body>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Dinesh Adhithya. Systems engineer at Cloudflare, writing about Rust, network protocols, and things learned along the way." />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="/favicon.svg" />
+    <title>{title}</title>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <div class="shell">
+      <header class="site-header">
+        <a class="site-name" href="/">dineshadhi<span>.</span></a>
+        <nav aria-label="Main navigation">
+          <a href="/blog" aria-current={path.startsWith('/blog') || path.startsWith('/posts') ? 'page' : undefined}>Writing</a>
+          <a href="/chat" aria-current={path === '/chat' ? 'page' : undefined}>Book a call <span aria-hidden="true">↗</span></a>
+        </nav>
+      </header>
+      <main id="main"><slot /></main>
+      <footer class="site-footer">
+        <div><a href="mailto:mail@dineshadhi.com">Email</a><a href="https://github.com/dineshadhi">GitHub</a><a href="https://x.com/dineshadhi_">X</a><a href="https://www.linkedin.com/in/dineshadhi/">LinkedIn</a></div>
+        <span>© {new Date().getFullYear()} Dinesh Adhithya</span>
+      </footer>
+    </div>
+  </body>
 </html>
-
-<style is:global>
-    html {
-        font-family:
-            "Cousine Nerd Font", "Cousine", monospace, system-ui, sans-serif;
-    }
-
-    body {
-        margin: 0;
-        padding: 0;
-        background: #1a1a1a;
-        color: #e4e4e7;
-        line-height: 1.6;
-        font-family:
-            "Cousine Nerd Font", "Cousine", monospace, system-ui, sans-serif;
-    }
-
-    * {
-        box-sizing: border-box;
-    }
-</style>

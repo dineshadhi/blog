@@ -1,0 +1,83 @@
+% Compile with: tectonic resume.tex
+% Employment years confirmed by the resume owner.
+% Zoho experience: https://in.linkedin.com/in/dineshadhi
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=0.5in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3pt}
+\setlist[itemize]{leftmargin=15pt,topsep=2pt,itemsep=1pt,parsep=0pt}
+\titleformat{\section}{\large\scshape}{}{0pt}{}[\titlerule]
+\titlespacing*{\section}{0pt}{6pt}{4pt}
+\hypersetup{pdftitle={Dinesh Adhithya - Resume},pdfauthor={Dinesh Adhithya}}
+
+\begin{document}
+\begin{center}
+  {\LARGE\bfseries Dinesh Adhithya}\\[2pt]
+  {Systems Engineer \enspace $\cdot$ \enspace Rust \enspace $\cdot$ \enspace Network Protocols}\\[3pt]
+  \href{mailto:mail@dineshadhi.com}{mail@dineshadhi.com}
+  \enspace $\vert$ \enspace \href{https://dineshadhi.com}{dineshadhi.com}\\[3pt]
+  \href{https://github.com/dineshadhi}{github.com/dineshadhi}
+  \enspace $\vert$ \enspace \href{https://www.linkedin.com/in/dineshadhi/}{linkedin.com/in/dineshadhi}
+\end{center}
+
+\section{Profile}
+Systems engineer with experience across global Internet infrastructure at Cloudflare and communication systems at Zoho. Combines protocol expertise and low-level systems development with engineering leadership and production operations experience.
+
+\section{Experience}
+\textbf{Cloudflare} \enspace 2025--Present \hfill Systems Engineer, CDN Ingress, Network Protocols
+\begin{itemize}
+  \item \textbf{CDN Ingress:} Build and maintain CDN ingress and TLS termination systems within the FL team, powering \textasciitilde25\% of the internet's encrypted traffic.
+  \item \textbf{HTTP frameworks:} Helped build an in-house \textbf{HTTP/1.1 and HTTP/2 framework}, replacing open-source Hyper-based libraries.
+  \item \textbf{Connection lifecycle:} Work on control headers, timeouts, connection lingering, and observability.
+  \item \textbf{Systems development:} Work across Cloudflare's stack, including \href{https://github.com/cloudflare/quiche}{\underline{quiche}} (QUIC/HTTP/3) and \href{https://github.com/cloudflare/foundations}{\underline{foundations}} (Rust service infrastructure).
+  \item \textbf{Infrastructure and rollouts:} Manage infrastructure with Terraform, configure Salt, and write change requests for strategic feature deployments, steering traffic onto and away from physical servers and colocation sites.
+  \item \textbf{Production operations:} Participate in on-call rotations, handling customer escalations and critical incidents.
+  \item \textbf{Technical design:} Collaborate with highly skilled systems engineers across Cloudflare to develop specifications and internal RFCs for complex engineering work.
+  \item \textbf{Global network architecture:} Deep understanding of how Cloudflare's network is set up and operates globally, including \textbf{anycast, Unimog, eBPF, and Tubular}.
+\end{itemize}
+
+\textbf{Zoho} \enspace 2018--2025 \hfill Audio/Video Infrastructure and Mail Systems
+\begin{itemize}
+  \item \textbf{Leadership:} Led the engineering team building a \textbf{TURN server in C} powering audio/video calls across Zoho products.
+  \item \textbf{WebRTC:} Applied strong knowledge of \textbf{RTP, SDP, DTLS, STUN, and TURN}; worked on Arattai's SFU network layer for calling and video conferencing.
+  \item \textbf{Native networking:} Built a non-blocking I/O (NIO) network library in C.
+  \item \textbf{Media processing:} Developed an audio/video editing module using FFmpeg and an audio mixing filter for conference calls in \textbf{Zoho Cliq}.
+  \item \textbf{Mail synchronization:} Built an \textbf{IMAP-based mail sync server}; protocol reference: \href{https://www.rfc-editor.org/rfc/rfc9051.html}{\underline{RFC 9051}}.
+\end{itemize}
+
+\section{Personal Projects}
+\textbf{\href{https://github.com/dineshadhi/moqqy}{moqqy}} \hfill Rust / Media over QUIC
+\begin{itemize}
+  \item Sans-I/O MoQT in Rust with quinn/quiche backends; raw QUIC and WebTransport support.
+\end{itemize}
+
+\textbf{\href{https://github.com/dineshadhi/props-util}{props-util}} \hfill Rust / Procedural Macros
+\begin{itemize}
+  \item Derive macros for typed Rust configuration with defaults, key mappings, optional fields, and environment variables.
+\end{itemize}
+
+\textbf{\href{https://github.com/dineshadhi/wt-rs}{wt-rs}} \hfill Rust / WebTransport
+\begin{itemize}
+  \item Build a WebTransport implementation in Rust to explore network transport protocols.
+\end{itemize}
+
+\section{Technical Focus}
+\textbf{Languages and frameworks:} C, Rust, Tokio, FFmpeg, asynchronous and non-blocking I/O.\\
+\textbf{Protocols:} TLS, HTTP/1.1, HTTP/2, HTTP/3, QUIC, WebTransport, MoQT, IMAP; WebRTC protocols.\\
+\textbf{Design:} Sans-I/O architecture, protocol state machines, RFC-driven implementation.\\
+\textbf{Standards:} Protocol RFC implementation and IETF meeting participation.
+
+\section{Writing}
+\href{https://dineshadhi.com/posts/sansio}{\textbf{Sans-IO --- Async's divorce with Protocol}} \hfill June 22, 2025
+
+\vspace{3pt}
+\href{https://dineshadhi.com/posts/props-util}{\textbf{props-util --- configs are easy now}} \hfill June 14, 2025
+
+\end{document}
