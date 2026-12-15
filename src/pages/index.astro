@@ -1,297 +1,48 @@
 ---
-import "../styles/global.css";
-import BaseLayout from "../layouts/BaseLayout.astro";
-import BlogTitle from "../components/BlogTitle.astro";
-import Linebreak from "../components/Linebreak.astro";
-
-const links = [
-    { href: "https://github.com/dineshadhi/", label: "github" },
-    { href: "https://x.com/dineshadhi_", label: "twitter" },
-    { href: "https://www.linkedin.com/in/dineshadhi/", label: "linkedin" },
-];
-
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { getCollection } from 'astro:content';
+const posts = (await getCollection('blog')).sort((a, b) => Date.parse(b.data.date) - Date.parse(a.data.date));
 const projects = [
-    {
-        href: "https://github.com/dineshadhi/moq-go",
-        name: "moq-go",
-        description: "Media over QUIC implementation in Go.",
-    },
-    {
-        href: "https://github.com/dineshadhi/props-util",
-        name: "props-util",
-        description:
-            "Rust utilities for loading properties files into strongly typed structs.",
-    },
-    {
-        href: "https://github.com/dineshadhi/quic-pub-sub",
-        name: "quic-pub-sub",
-        description: "A simple pub/sub implementation on top of QUIC transport.",
-    },
-    {
-        href: "https://github.com/dineshadhi/wt-rs",
-        name: "wt-rs",
-        description: "A simple WebTransport implementation in Rust.",
-    },
-];
-
-const workingSet = [
-    {
-        path: "protocols",
-        detail: "Reading specs, mapping invariants, and turning wire behavior into code.",
-    },
-    {
-        path: "rfcs",
-        detail:
-            "Worked closely with a lot of RFCs (QUIC, H3, MOQ, IMAP..) and follow / participate IETF meetings.",
-    },
-    {
-        path: "sans-io cores",
-        detail: "Separating protocol state machines from sockets, timers, and runtimes.",
-    },
-    {
-        path: "transport code",
-        detail: "Building around QUIC, WebTransport, WebRTC, and realtime media paths.",
-    },
+  { name: 'moqqy', tag: 'Rust · Media over QUIC', description: 'A sans-I/O implementation of Media over QUIC Transport in Rust, with quinn and quiche backends.' },
+  { name: 'props-util', tag: 'Rust · Configuration', description: 'Rust utilities for loading properties files into typed structs.' },
+  { name: 'wt-rs', tag: 'Rust · WebTransport', description: 'A WebTransport implementation in Rust.' },
 ];
 ---
-
 <BaseLayout title="Dinesh Adhithya">
-    <div
-        class="flex flex-col px-5 py-5 gap-6 max-w-5xl mx-auto sm:px-6 md:px-8 lg:px-12 xl:px-16"
-    >
-        <div class="grid items-start gap-6 md:grid-cols-[minmax(0,1fr)_auto]">
-            <div class="order-2 flex min-w-0 flex-col gap-3 md:order-1">
-                <span
-                    class="text-xs uppercase tracking-[0.18em] text-gray-400 sm:text-sm sm:tracking-[0.35em]"
-                >
-                    systems engineer
-                </span>
-                <BlogTitle title="Dinesh Adhithya" />
-                <p class="copy max-w-3xl">
-                    I am a Systems Engineer at Cloudflare working on our
-                    next-generation ingress proxy.
-                </p>
-                <p class="copy max-w-3xl">
-                    I operate at the intersection of network protocols, async
-                    runtimes, and real-time media. From translating RFCs into
-                    deterministic sans-I/O state machines to routing data close to
-                    the wire, I build the invisible, mission-critical infrastructure
-                    that quietly keeps the web running.
-                </p>
-                <p class="copy max-w-3xl">
-                    My Stack: <strong>Rust</strong> • <strong>Tokio</strong> • <strong
-                        >WebRTC</strong
-                    > • <strong>Media over QUIC</strong> • <strong>WebTransport</strong>
-                </p>
-                <div class="flex flex-wrap gap-3 pt-1 text-sm sm:text-base">
-                    <a
-                        href="/blog"
-                        class="border border-gray-700 px-3 py-2 font-bold italic hover:border-gray-500"
-                        style="color: rgb(255, 169, 69)">read /blog</a
-                    >
-                    <a
-                        href="/chat"
-                        class="border border-gray-700 px-3 py-2 font-bold italic hover:border-gray-500"
-                        style="color: rgb(255, 169, 69)">book /chat</a
-                    >
-                    <div
-                        class="flex items-center gap-2 border border-gray-700 px-3 py-2"
-                    >
-                        <span
-                            class="break-all font-bold italic sm:break-normal"
-                            style="color: rgb(255, 169, 69)">mail@dineshadhi.com</span
-                        >
-                        <button
-                            id="copy-email"
-                            type="button"
-                            class="copy-email-button text-gray-400 hover:text-gray-200"
-                            aria-label="Copy email address"
-                            title="Copy email address"
-                        >
-                            <svg
-                                class="copy-icon"
-                                xmlns="http://www.w3.org/2000/svg"
-                                width="18"
-                                height="18"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                stroke-width="2"
-                                stroke-linecap="round"
-                                stroke-linejoin="round"
-                                aria-hidden="true"
-                            >
-                                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
-                                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
-                            </svg>
-                            <svg
-                                class="check-icon"
-                                xmlns="http://www.w3.org/2000/svg"
-                                width="18"
-                                height="18"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                stroke-width="2"
-                                stroke-linecap="round"
-                                stroke-linejoin="round"
-                                aria-hidden="true"
-                            >
-                                <path d="M20 6 9 17l-5-5"></path>
-                            </svg>
-                        </button>
-                    </div>
-                </div>
-            </div>
-            <div class="order-1 flex flex-col gap-3 md:order-2 md:justify-self-end">
-                <img
-                    src="/dinesh-adhithya.jpg"
-                    alt="Dinesh Adhithya"
-                    width="173"
-                    height="173"
-                    class="h-32 w-32 rounded-full border border-gray-700 object-cover sm:h-40 sm:w-40 md:h-44 md:w-44"
-                />
-            </div>
+  <section class="introduction">
+    <div class="profile-heading">
+      <div>
+        <p class="kicker">Hello, I’m</p>
+        <h1>Dinesh Adhithya.</h1>
+        <p class="profile-role"><span aria-hidden="true"></span> Systems engineer at Cloudflare</p>
+        <div class="profile-links" aria-label="Résumé and social profiles">
+          <a href="/resume.pdf" target="_blank" rel="noopener noreferrer" aria-label="View résumé (opens in a new tab)">Résumé <span aria-hidden="true">↗</span></a>
+          <a href="https://github.com/dineshadhi"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.86c-2.78.6-3.37-1.18-3.37-1.18-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.89 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.64-1.34-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02A9.6 9.6 0 0 1 12 6.82c.85 0 1.71.11 2.51.34 1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.94.36.31.68.92.68 1.85v2.75c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></svg>GitHub <span aria-hidden="true">↗</span></a>
+          <a href="https://www.linkedin.com/in/dineshadhi/"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M20.45 2H3.55C2.69 2 2 2.68 2 3.52v16.96c0 .84.69 1.52 1.55 1.52h16.9c.86 0 1.55-.68 1.55-1.52V3.52c0-.84-.69-1.52-1.55-1.52ZM7.93 18.75H4.98V9.2h2.95v9.55ZM6.45 7.89a1.71 1.71 0 1 1 0-3.42 1.71 1.71 0 0 1 0 3.42Zm12.3 10.86H15.8V14.1c0-1.11-.02-2.54-1.55-2.54-1.55 0-1.79 1.21-1.79 2.46v4.73H9.51V9.2h2.83v1.3h.04c.39-.74 1.36-1.52 2.8-1.52 2.99 0 3.57 1.97 3.57 4.53v5.24Z"/></svg>LinkedIn <span aria-hidden="true">↗</span></a>
         </div>
-
-        <Linebreak />
-
-        <section class="flex min-w-0 flex-col gap-4">
-                <h2 class="text-xl font-bold" style="color: rgb(255, 169, 69)">
-                    my skillset
-                </h2>
-                <p class="copy max-w-3xl">
-                    I translate complex RFCs into highly efficient, deterministic
-                    code. Specializing in sans-I/O design architectures, I build
-                    isolated protocol state machines and wire them seamlessly into
-                    modern async runtimes.
-                </p>
-                <div class="grid gap-3 sm:grid-cols-2">
-                    {
-                        workingSet.map((item) => (
-                            <div class="border border-gray-800 bg-[#141414] p-3">
-                                <h3
-                                    class="mb-2 text-sm font-bold italic"
-                                    style="color: rgb(255, 169, 69)"
-                                >
-                                    {item.path}
-                                </h3>
-                                <p class="copy mb-0">{item.detail}</p>
-                            </div>
-                        ))
-                    }
-                </div>
-        </section>
-
-        <Linebreak />
-
-        <section class="flex flex-col gap-4">
-            <h2 class="text-xl font-bold" style="color: rgb(255, 169, 69)">
-                selected systems work
-            </h2>
-            <div class="grid gap-4 sm:grid-cols-2">
-                {
-                    projects.map((project) => (
-                        <a
-                            href={project.href}
-                            target="_blank"
-                            rel="noreferrer"
-                            class="flex min-w-0 flex-col gap-2 border border-gray-800 bg-[#141414] p-3 hover:border-gray-500"
-                        >
-                            <h3
-                                class="break-words text-sm font-bold italic"
-                                style="color: rgb(255, 169, 69)"
-                            >
-                                {project.name}
-                            </h3>
-                            <p class="copy mb-0 break-words">
-                                {project.description}
-                            </p>
-                        </a>
-                    ))
-                }
-            </div>
-        </section>
-
-        <Linebreak />
-
-        <section class="flex flex-col gap-4">
-            <h2 class="text-xl font-bold" style="color: rgb(255, 169, 69)">
-                connect
-            </h2>
-            <div class="flex flex-wrap gap-x-5 gap-y-3 text-base sm:text-lg">
-                {
-                    links.map((link) => (
-                        <a
-                            href={link.href}
-                            target={link.href.startsWith("mailto:") ? undefined : "_blank"}
-                            rel={link.href.startsWith("mailto:") ? undefined : "noreferrer"}
-                            class="font-bold italic"
-                            style="color: rgb(255, 169, 69)"
-                        >
-                            {link.label}
-                        </a>
-                    ))
-                }
-            </div>
-        </section>
+      </div>
+      <div class="portrait-frame">
+        <img class="portrait" src="/dinesh-adhithya.jpg" alt="Dinesh Adhithya" width="346" height="346" fetchpriority="high" />
+      </div>
     </div>
+    <p class="lead">A systems engineer who likes understanding how things work, all the way <span class="wire-text">down to the wire<svg viewBox="0 0 180 9" preserveAspectRatio="none" aria-hidden="true"><path d="M0 5H35l5-3 6 5 6-5 5 3H180" /></svg></span>.</p>
+    <p>I work at Cloudflare on our next-generation ingress proxy. Most of my work sits somewhere between network protocols, async runtimes, and real-time media, usually with Rust close at hand.</p>
+    <p>I enjoy the part where a specification becomes working code: figuring out the state machine, separating the protocol from I/O, and understanding what happens when things go wrong. That curiosity has led me into QUIC, WebTransport, WebRTC, and plenty of RFCs.</p>
+    <p>This is where I write about what I’m building and what I learn along the way.</p>
+    <div class="interests" aria-label="Areas of interest"><span>Rust</span><span>QUIC</span><span>Sans-I/O</span><span>Real-time media</span></div>
+  </section>
+  <section class="home-section" aria-labelledby="writing-title">
+    <div class="section-heading"><h2 id="writing-title">Writing</h2><a class="quiet-link" href="/blog">All posts <span aria-hidden="true">→</span></a></div>
+    <div class="writing-list">{posts.map(post => <a class="writing-item" href={`/posts/${post.id}`}><span>{post.data.title}</span><time datetime={new Date(post.data.date).toISOString().slice(0, 10)}>{post.data.date}</time></a>)}</div>
+  </section>
+  <section class="home-section" aria-labelledby="projects-title">
+    <h2 id="projects-title">A few things I’ve built</h2>
+    <p>Small projects that let me explore an idea or solve a problem I’ve run into.</p>
+    <ul class="project-list">{projects.map(project => <li><a class="project-card" href={`https://github.com/dineshadhi/${project.name}`}><div class="project-top"><span class="project-tag">{project.tag}</span><span class="project-arrow" aria-hidden="true">↗</span></div><h3>{project.name}</h3><p>{project.description}</p></a></li>)}</ul>
+  </section>
+  <section class="home-section contact" aria-labelledby="contact-title">
+    <h2 id="contact-title">Let’s talk</h2>
+    <p>If you’re working through a systems problem, exploring a protocol, or just want to exchange ideas, I’d be happy to chat.</p>
+    <p><a class="inline-link" href="/chat">Book a call ↗</a><span class="contact-or">or write to</span><a class="inline-link" href="mailto:mail@dineshadhi.com">mail@dineshadhi.com</a></p>
+  </section>
 </BaseLayout>
-
-<script>
-    const copyEmailButton = document.getElementById("copy-email");
-
-    copyEmailButton?.addEventListener("click", async () => {
-        const email = "mail@dineshadhi.com";
-        const originalLabel = copyEmailButton.getAttribute("aria-label") ?? "Copy email address";
-        const originalTitle = copyEmailButton.getAttribute("title") ?? "Copy email address";
-
-        try {
-            await navigator.clipboard.writeText(email);
-            copyEmailButton.classList.add("copied");
-            copyEmailButton.setAttribute("aria-label", "Copied email address");
-            copyEmailButton.setAttribute("title", "Copied email address");
-        } catch {
-            copyEmailButton.setAttribute("aria-label", "Copy failed");
-            copyEmailButton.setAttribute("title", "Copy failed");
-        }
-
-        setTimeout(() => {
-            copyEmailButton.classList.remove("copied");
-            copyEmailButton.setAttribute("aria-label", originalLabel);
-            copyEmailButton.setAttribute("title", originalTitle);
-        }, 1200);
-    });
-</script>
-
-<style>
-    .copy-email-button {
-        display: inline-grid;
-        width: 1.25rem;
-        height: 1.25rem;
-        place-items: center;
-    }
-
-    .copy-email-button svg {
-        grid-area: 1 / 1;
-        transition:
-            opacity 180ms ease,
-            transform 180ms ease;
-    }
-
-    .check-icon {
-        opacity: 0;
-        transform: scale(0.5) rotate(-45deg);
-    }
-
-    .copy-email-button.copied .copy-icon {
-        opacity: 0;
-        transform: scale(0.5) rotate(45deg);
-    }
-
-    .copy-email-button.copied .check-icon {
-        opacity: 1;
-        transform: scale(1) rotate(0deg);
-        color: rgb(255, 169, 69);
-    }
-</style>
