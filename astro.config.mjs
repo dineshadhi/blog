@@ -6,6 +6,9 @@ import mdx from "@astrojs/mdx";
 
 // https://astro.build/config
 export default defineConfig({
+  redirects: {
+    "/resume": "/resume.pdf",
+  },
   integrations: [mdx()],
   vite: {
     plugins: [tailwindcss()],
