@@ -3,13 +3,43 @@
   "name": "personal-blog",
   // Update to today's date
   "compatibility_date": "2025-06-14",
+  // The Worker in front of the site. It passes dineshadhi.com straight to the
+  // assets and runs Meet on meet.dineshadhi.com (worker/meet.js).
+  "main": "worker/index.js",
   "assets": {
     "directory": "./dist",
+    "binding": "ASSETS",
+    // The Worker decides by host name, so it sees every request first.
+    "run_worker_first": true,
   },
   "routes": [
     {
       "pattern": "dineshadhi.com",
       "custom_domain": true,
     },
+    {
+      "pattern": "meet.dineshadhi.com",
+      "custom_domain": true,
+    },
   ],
+  "vars": {
+    // The MoQ relay Meet's calls go through. Its token is a secret.
+    "MEET_RELAY_BASE": "https://draft-18.cloudflare.mediaoverquic.com",
+  },
+  // Deployed by GitHub Actions (.github/workflows/check.yml) on every push to
+  // main, which also copies these secrets from the repository's GitHub secrets
+  // to the Worker. They can also be set in the dashboard (Workers & Pages >
+  // personal-blog > Settings > Variables and Secrets):
+  //
+  //   MEET_RELAY_TOKEN       relay token with publish and subscribe rights;
+  //                          without it calls have chat but no video or sound
+  //   TURNSTILE_SITE_KEY     Turnstile widget for meet.dineshadhi.com, needed
+  //   TURNSTILE_SECRET_KEY   to create a meeting (joining needs neither)
+  //
+  // Meet: one Durable Object per meeting, holding who is in the call and its
+  // chat. SQLite-backed, so it runs on the Workers Free plan.
+  "durable_objects": {
+    "bindings": [{ "name": "MEET_ROOM", "class_name": "MeetRoom" }],
+  },
+  "migrations": [{ "tag": "meet-v1", "new_sqlite_classes": ["MeetRoom"] }],
 }

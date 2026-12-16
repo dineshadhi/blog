@@ -1,0 +1,137 @@
+name: Check and deploy
+
+# Runs on every pull request and push to main.
+#
+# check, every time:
+#   - unit tests for the Worker and Meet (node --test)
+#   - the Astro build
+#   - `wrangler deploy --dry-run`, which bundles the Worker and checks its config
+#   - Meet in headless Chrome: two people in one meeting through the real
+#     Durable Object under `wrangler dev`, with screenshots of each step kept
+#     as the meet-screenshots artifact. With the MEET_RELAY_TOKEN repository
+#     secret set, it also sends video and sound over MoQ both ways.
+#
+# deploy, only on main and only after check passes: `wrangler deploy` of the
+# personal-blog Worker, which creates it if it doesn't exist, attaches
+# dineshadhi.com and meet.dineshadhi.com as custom domains (Cloudflare makes
+# their DNS records and certificates) and creates Meet's Durable Object. Then
+# it copies Meet's secrets from GitHub to the Worker. Run it again by hand
+# from the Actions tab (Run workflow on main).
+#
+# Repository secrets the deploy needs:
+#   CLOUDFLARE_API_TOKEN   an account API token with Account > Workers Admin
+#                          (Workers Scripts: Edit) and Zone > Workers Routes:
+#                          Edit on the dineshadhi.com zone
+#   CLOUDFLARE_ACCOUNT_ID  the ID of the account that holds dineshadhi.com
+# and, copied to the Worker as secrets when they are set:
+#   MEET_RELAY_TOKEN       relay token with publish and subscribe rights
+#   TURNSTILE_SITE_KEY     Turnstile widget for meet.dineshadhi.com
+#   TURNSTILE_SECRET_KEY
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request replaces the run for its older commit. Runs on
+# main are never cancelled, so a deploy is never stopped halfway.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npx wrangler deploy --dry-run --outdir worker-bundle
+      - run: google-chrome --version
+      - run: node e2e/meet.mjs meet-screenshots
+        env:
+          MEET_RELAY_TOKEN: ${{ secrets.MEET_RELAY_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: meet-screenshots
+          path: meet-screenshots/
+          retention-days: 14
+
+  deploy:
+    name: Deploy to dineshadhi.com
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: deploy-dineshadhi-com
+      cancel-in-progress: false
+    env:
+      HAS_CLOUDFLARE: ${{ secrets.CLOUDFLARE_API_TOKEN != '' && secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - name: Check the Cloudflare secrets
+        if: env.HAS_CLOUDFLARE != 'true'
+        run: echo "::warning::CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are not both set, so dineshadhi.com was not deployed."
+      - uses: actions/checkout@v4
+        if: env.HAS_CLOUDFLARE == 'true'
+      - uses: actions/setup-node@v4
+        if: env.HAS_CLOUDFLARE == 'true'
+        with:
+          node-version: 22
+          cache: npm
+      - if: env.HAS_CLOUDFLARE == 'true'
+        run: npm ci
+      - if: env.HAS_CLOUDFLARE == 'true'
+        run: npm run build
+      - name: Deploy the Worker
+        if: env.HAS_CLOUDFLARE == 'true'
+        run: npx wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - name: Copy Meet's secrets to the Worker
+        # Only the secrets that are set in GitHub are sent, through a file only
+        # this job can read, so a missing one never blanks the Worker's copy.
+        # The Worker must exist first, so this runs after the deploy.
+        if: env.HAS_CLOUDFLARE == 'true'
+        run: |
+          umask 077
+          file="$RUNNER_TEMP/meet-secrets.json"
+          trap 'rm -f "$file"' EXIT
+          count=$(node scripts/meet-secrets.mjs "$file")
+          if [ "$count" = 0 ]; then
+            echo "No Meet secrets are set in GitHub, so none were sent."
+          else
+            npx wrangler secret bulk "$file"
+          fi
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MEET_RELAY_TOKEN: ${{ secrets.MEET_RELAY_TOKEN }}
+          TURNSTILE_SITE_KEY: ${{ secrets.TURNSTILE_SITE_KEY }}
+          TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
+      - name: Check both sites answer
+        if: env.HAS_CLOUDFLARE == 'true'
+        run: |
+          # A new custom domain can take a few minutes to get its certificate.
+          for i in $(seq 1 20); do
+            if curl -fsS --max-time 10 -o /dev/null https://dineshadhi.com/ &&
+               config=$(curl -fsS --max-time 10 https://meet.dineshadhi.com/api/meet/config); then
+              echo "dineshadhi.com answers; Meet says $config"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::warning::dineshadhi.com or meet.dineshadhi.com did not answer within 5 minutes. On a first deploy the certificates may still be on their way; check the Worker's Domains & Routes in the Cloudflare dashboard."

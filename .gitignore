@@ -22,3 +22,8 @@ pnpm-debug.log*
 
 # jetbrains setting folder
 .idea/
+
+# Meet's browser test and the Worker dry run
+meet-screenshots/
+worker-bundle/
+.wrangler/
