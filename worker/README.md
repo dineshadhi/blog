@@ -45,9 +45,23 @@ on moqqy.com, even on the same relay with the same code.
 | `MEET_RELAY_TOKEN` | secret | A relay token that can publish and subscribe. Without it, calls have chat and presence but no video or sound. |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | secrets | A Turnstile widget for `meet.dineshadhi.com`. Creating a meeting needs a passing check; joining one needs nothing. Without them, people can join meetings but nobody can create one. |
 
-Set secrets in the dashboard (Workers & Pages > personal-blog > Settings >
-Variables and Secrets) or with `npx wrangler secret put <NAME>`. Deploys keep
-them.
+## Deploys
+
+GitHub Actions deploys the Worker on every push to main, once the checks pass
+(`.github/workflows/check.yml`, job `deploy`). `wrangler deploy` creates the
+Worker if it doesn't exist, attaches `dineshadhi.com` and `meet.dineshadhi.com`
+as custom domains and creates the `MeetRoom` Durable Object. The job then
+copies `MEET_RELAY_TOKEN`, `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`
+from the repository's GitHub secrets to the Worker, leaving out any that
+aren't set. It needs two more repository secrets:
+
+- `CLOUDFLARE_API_TOKEN`: an account API token with Account > Workers Admin
+  (Workers Scripts: Edit) and Zone > Workers Routes: Edit on dineshadhi.com.
+- `CLOUDFLARE_ACCOUNT_ID`: the account that holds dineshadhi.com.
+
+Secrets set in the dashboard are kept by later deploys; a GitHub secret of the
+same name replaces them on the next deploy. Deleting a GitHub secret doesn't
+delete the Worker's copy.
 
 ## Run it locally
 

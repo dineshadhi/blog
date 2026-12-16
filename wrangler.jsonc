@@ -26,8 +26,10 @@
     // The MoQ relay Meet's calls go through. Its token is a secret.
     "MEET_RELAY_BASE": "https://draft-18.cloudflare.mediaoverquic.com",
   },
-  // Secrets, set in the dashboard (Workers & Pages > personal-blog > Settings >
-  // Variables and Secrets) or with `npx wrangler secret put <NAME>`:
+  // Deployed by GitHub Actions (.github/workflows/check.yml) on every push to
+  // main, which also copies these secrets from the repository's GitHub secrets
+  // to the Worker. They can also be set in the dashboard (Workers & Pages >
+  // personal-blog > Settings > Variables and Secrets):
   //
   //   MEET_RELAY_TOKEN       relay token with publish and subscribe rights;
   //                          without it calls have chat but no video or sound
