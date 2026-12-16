@@ -55,8 +55,10 @@ copies `MEET_RELAY_TOKEN`, `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`
 from the repository's GitHub secrets to the Worker, leaving out any that
 aren't set. It needs two more repository secrets:
 
-- `CLOUDFLARE_API_TOKEN`: an account API token with Account > Workers Admin
-  (Workers Scripts: Edit) and Zone > Workers Routes: Edit on dineshadhi.com.
+- `CLOUDFLARE_API_TOKEN`: an API token from Cloudflare's "Edit Cloudflare
+  Workers" template, for the whole account (a token limited to one Worker
+  can't create it) and the dineshadhi.com zone. It needs Account > Workers
+  Scripts: Edit and Zone > Workers Routes: Edit.
 - `CLOUDFLARE_ACCOUNT_ID`: the account that holds dineshadhi.com.
 
 Secrets set in the dashboard are kept by later deploys; a GitHub secret of the

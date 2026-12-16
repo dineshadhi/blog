@@ -19,9 +19,10 @@ name: Check and deploy
 # from the Actions tab (Run workflow on main).
 #
 # Repository secrets the deploy needs:
-#   CLOUDFLARE_API_TOKEN   an account API token with Account > Workers Admin
-#                          (Workers Scripts: Edit) and Zone > Workers Routes:
-#                          Edit on the dineshadhi.com zone
+#   CLOUDFLARE_API_TOKEN   an API token from the "Edit Cloudflare Workers"
+#                          template, for the whole account (not one Worker)
+#                          and the dineshadhi.com zone: Account > Workers
+#                          Scripts: Edit and Zone > Workers Routes: Edit
 #   CLOUDFLARE_ACCOUNT_ID  the ID of the account that holds dineshadhi.com
 # and, copied to the Worker as secrets when they are set:
 #   MEET_RELAY_TOKEN       relay token with publish and subscribe rights
