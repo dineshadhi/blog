@@ -21,6 +21,7 @@ const path = Astro.url.pathname;
         <a class="site-name" href="/">dineshadhi<span>.</span></a>
         <nav aria-label="Main navigation">
           <a href="/blog" aria-current={path.startsWith('/blog') || path.startsWith('/posts') ? 'page' : undefined}>Writing</a>
+          <a href="https://meet.dineshadhi.com/">Meet</a>
           <a href="/chat" aria-current={path === '/chat' ? 'page' : undefined}>Book a call <span aria-hidden="true">↗</span></a>
         </nav>
       </header>

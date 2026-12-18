@@ -1,0 +1,5 @@
+# Kept in the repository but not served: the room server code (the Worker
+# bundles it), the type declarations and the vendoring record.
+meet/moqqy/meet/server/
+*.d.ts
+meet/moqqy/VENDOR.json

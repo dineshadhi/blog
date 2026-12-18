@@ -6,19 +6,19 @@ its assets. It answers two hosts:
 | Host | What it serves |
 | --- | --- |
 | `dineshadhi.com` | The blog, straight from the assets, exactly as before. `/meet` and `/meet/<code>` redirect to the meet host. |
-| `meet.dineshadhi.com` | Meet: video calls over Media over QUIC. `/` starts or joins a meeting, `/<code>` is a meeting, `/api/meet…` is its API. Any other page redirects to the same path on `dineshadhi.com`. |
+| `meet.dineshadhi.com` | Meet: video calls over Media over QUIC. `/` starts or joins a meeting, `/join/<code>` is a meeting (old `/<code>` and `/r/<code>` links redirect there), `/api/config` and `/api/meet…` are its API. Any other page redirects to the same path on `dineshadhi.com`. |
 
-Meet is ported from Moqqy Meet ([moqqy.com/meet](https://moqqy.com/meet),
-[github.com/dineshadhi/moqqy](https://github.com/dineshadhi/moqqy), MIT OR
-Apache-2.0) and restyled in the blog's design.
+Meet is built on moqqy's meet library ([github.com/dineshadhi/moqqy](https://github.com/dineshadhi/moqqy),
+MIT OR Apache-2.0), the same library and app as
+[moqqy-meet](https://github.com/dineshadhi/moqqy-meet), restyled in the blog's design.
 
 | Path | What it is |
 | --- | --- |
-| `worker/index.js` | The Worker: picks the host, security headers for Meet, the relay URL, Turnstile |
-| `worker/meet.js` | The `/api/meet` routes and the `MeetRoom` Durable Object, one per meeting: who is in the call, what they publish, the chat |
+| `worker/index.js` | The Worker: picks the host, redirects, security headers for Meet |
+| `worker/meet.js` | The library's `/api/meet` handler and `MeetRoom` Durable Object, plus the blog's settings: relay URL, Turnstile for creating, and taking over meetings made before the library |
 | `src/pages/meet/index.astro`, `src/layouts/MeetLayout.astro`, `src/styles/meet.css` | The meeting page, in the blog's header, footer and colours |
-| `public/meet/app/` | The app: home, pre-join preview, the call, chat (`meet.js`), and how tiles are sized (`fit.js`) |
-| `public/meet/moqqy/` | moqqy's browser MoQ client (draft-18 over WebTransport, WebCodecs video and Opus audio), copied unchanged |
+| `public/meet/app/` | The app from moqqy-meet: home, pre-join preview, the call, chat (`meet.js`), the relay check (`relay-check.js`) and how tiles are sized (`fit.js`) |
+| `public/meet/moqqy/` | moqqy's web library (MoQ client and the meet library), copied unchanged by `node scripts/sync-moqqy.mjs`; `--check` tests the copy |
 | `test/` | Unit tests (`npm test`) |
 | `e2e/meet.mjs` | Two people in one meeting in headless Chrome through `wrangler dev`, with screenshots |
 

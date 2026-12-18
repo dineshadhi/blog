@@ -128,7 +128,7 @@ jobs:
           # A new custom domain can take a few minutes to get its certificate.
           for i in $(seq 1 20); do
             if curl -fsS --max-time 10 -o /dev/null https://dineshadhi.com/ &&
-               config=$(curl -fsS --max-time 10 https://meet.dineshadhi.com/api/meet/config); then
+               config=$(curl -fsS --max-time 10 https://meet.dineshadhi.com/api/config); then
               echo "dineshadhi.com answers; Meet says $config"
               exit 0
             fi

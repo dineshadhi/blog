@@ -1,96 +1,32 @@
-// Meet: meeting codes, the MeetRoom Durable Object (with an in-memory
-// stand-in for its SQLite storage and WebSockets) and the /api/meet routes.
+// Meet's Worker under Node, with stand-ins for the Workers runtime: the
+// page and its redirects, /api/config, starting a meeting after a Turnstile
+// check, joining (the relay URL and the namespace reach the room), and
+// meetings made before Meet moved onto moqqy's meet library. The library's
+// own room logic is tested in moqqy; e2e/meet.mjs runs all of it for real.
 
-import { test } from "node:test";
+import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import worker from "../worker/index.js";
-import {
-  CHAT_KEPT_MS,
-  CODE_PATTERN,
-  LEAVE_GRACE_MS,
-  MeetRoom,
-  ROOM_KEPT_MS,
-  cleanMedia,
-  cleanName,
-  cleanText,
-  meetFetch,
-  meetingCode,
-  parseCode,
-} from "../worker/meet.js";
+import worker, { meetPathRedirect } from "../worker/index.js";
+import { CODE_PATTERN, MeetRoom, meetConfig, meetRelayUrl, parseCode, relayToken } from "../worker/meet.js";
+import { MemoryStorage } from "../public/meet/moqqy/meet/server/memory.js";
 
-// ---------------------------------------------------------------------
-// Codes and cleaning
-// ---------------------------------------------------------------------
-
-test("meeting codes are nine easy letters in threes", () => {
-  const seen = new Set();
-  for (let i = 0; i < 500; i++) {
-    const code = meetingCode();
-    assert.match(code, CODE_PATTERN);
-    assert.doesNotMatch(code, /[ilo]/);
-    seen.add(code);
-  }
-  assert.equal(seen.size, 500);
-});
-
-test("typed codes and links become the code", () => {
-  assert.equal(parseCode("kfr-tmb-wad"), "kfr-tmb-wad");
-  assert.equal(parseCode("  KFR TMB WAD "), "kfr-tmb-wad");
-  assert.equal(parseCode("kfrtmbwad"), "kfr-tmb-wad");
-  assert.equal(parseCode("https://meet.dineshadhi.com/kfr-tmb-wad?x=1"), "kfr-tmb-wad");
-  assert.equal(parseCode("meet.dineshadhi.com/KFRTMBWAD/"), "kfr-tmb-wad");
-  assert.equal(parseCode("https://moqqy.com/meet/kfr-tmb-wad#chat"), "kfr-tmb-wad");
-  assert.equal(parseCode("kfr-tmb-wa"), null);
-  assert.equal(parseCode("kil-tmb-wad"), null, "i, l and o are never in a code");
-  assert.equal(parseCode(""), null);
-  assert.equal(parseCode(undefined), null);
-});
-
-test("names and messages are cleaned", () => {
-  assert.equal(cleanName("  Ada\n  Lovelace "), "Ada Lovelace");
-  assert.equal(cleanName(""), "Guest");
-  assert.equal(cleanName("x".repeat(200)).length, 60);
-  assert.equal(cleanName("a‮b"), "a b");
-  assert.equal(cleanText("  hi\r\nthere\n\n\n\nyou \u0007"), "hi\nthere\n\nyou");
-  assert.equal(cleanText("x".repeat(5000)).length, 2000);
-});
-
-test("media lists only the three tracks, each with a run number", () => {
-  assert.deepEqual(cleanMedia({ audio: 1734000000000, video: 5, screen: 0, other: 3 }), { audio: 1734000000000, video: 5 });
-  assert.deepEqual(cleanMedia({ audio: "1", video: -1, screen: 1.5 }), {});
-  assert.deepEqual(cleanMedia(null), {});
-});
-
-// ---------------------------------------------------------------------
-// A stand-in Durable Object: real SQLite, fake sockets and alarms
-// ---------------------------------------------------------------------
-
-function sqlStorage() {
-  const db = new DatabaseSync(":memory:");
-  return {
-    exec(query, ...params) {
-      const stmt = db.prepare(query);
-      if (/^\s*(SELECT|INSERT[\s\S]*RETURNING|DELETE[\s\S]*RETURNING)/i.test(query)) {
-        const rows = stmt.all(...params);
-        return { toArray: () => rows };
-      }
-      stmt.run(...params);
-      return { toArray: () => [] };
-    },
-  };
-}
+// --- Workers runtime stand-ins -------------------------------------------
 
 class FakeSocket {
-  constructor(ctx) {
-    this.ctx = ctx;
+  constructor() {
     this.readyState = 1;
-    this.sent = [];
     this.attachment = null;
+    this.got = [];
+    this.closedWith = null;
   }
+  accept() {}
   send(text) {
-    if (this.readyState !== 1) throw new Error("closed");
-    this.sent.push(text === "pong" ? text : JSON.parse(text));
+    this.got.push(JSON.parse(text));
+  }
+  close(code, reason) {
+    this.readyState = 3;
+    this.closedWith ??= { code, reason };
   }
   serializeAttachment(v) {
     this.attachment = structuredClone(v);
@@ -98,242 +34,95 @@ class FakeSocket {
   deserializeAttachment() {
     return structuredClone(this.attachment);
   }
-  close() {
-    this.readyState = 3;
-  }
-  of(type) {
-    return this.sent.filter((m) => m.type === type);
+  last(type) {
+    return this.got.filter((m) => m.type === type).at(-1);
   }
 }
 
-function room() {
-  const sockets = new Set();
-  const storage = {
-    sql: sqlStorage(),
-    alarm: null,
-    async setAlarm(at) {
-      this.alarm = at;
-    },
-    async deleteAlarm() {
-      this.alarm = null;
-    },
-    async deleteAll() {
-      this.deleted = true;
+const RealResponse = globalThis.Response;
+before(() => {
+  globalThis.WebSocketPair = class {
+    constructor() {
+      this[0] = new FakeSocket();
+      this[1] = new FakeSocket();
+    }
+  };
+  // The Workers runtime allows status 101 with a webSocket; Node's Response does not.
+  globalThis.Response = class extends RealResponse {
+    constructor(body, init = {}) {
+      super(body, init.status === 101 ? { ...init, status: 200 } : init);
+      if (init.status === 101) {
+        Object.defineProperty(this, "status", { value: 101 });
+        this.webSocket = init.webSocket;
+      }
+    }
+  };
+});
+after(() => {
+  delete globalThis.WebSocketPair;
+  globalThis.Response = RealResponse;
+});
+
+/** A SQLite-backed Durable Object's storage: the key-value calls, and `sql` beside them. */
+function sqliteStorage() {
+  const storage = new MemoryStorage();
+  const db = new DatabaseSync(":memory:");
+  storage.sql = {
+    exec(query, ...params) {
+      const stmt = db.prepare(query);
+      if (/^\s*SELECT/i.test(query)) {
+        const rows = stmt.all(...params);
+        return { toArray: () => rows };
+      }
+      stmt.run(...params);
+      return { toArray: () => [] };
     },
   };
-  const ctx = {
+  return storage;
+}
+
+function fakeCtx(storage = sqliteStorage()) {
+  const sockets = [];
+  return {
     storage,
-    acceptWebSocket: (ws) => sockets.add(ws),
-    getWebSockets: () => [...sockets],
+    sockets,
+    acceptWebSocket: (ws) => sockets.push(ws),
+    getWebSockets: () => sockets,
     setWebSocketAutoResponse() {},
   };
-  const r = new MeetRoom(ctx, {});
-  r.sockets = sockets;
-  r.join = async (hello = {}) => {
-    const ws = new FakeSocket(ctx);
-    sockets.add(ws);
-    ws.serializeAttachment({ relay: "https://relay.example/pubsub", id: null });
-    await r.webSocketMessage(ws, JSON.stringify({ type: "hello", name: "Guest", mic: true, cam: true, ...hello }));
-    return ws;
-  };
-  r.drop = async (ws) => {
-    ws.readyState = 3;
-    await r.webSocketClose(ws, 1006);
-    sockets.delete(ws);
-  };
-  return r;
 }
 
-async function created(code = "kfr-tmb-wad") {
-  const r = room();
-  const res = await r.fetch(new Request("https://room/create", { method: "POST", headers: { "X-Meet-Code": code } }));
-  assert.equal(res.status, 200);
-  return r;
-}
+const assets = {
+  fetch: async (request) => new Response(`asset ${new URL(request.url).pathname}`, { headers: { "Content-Type": "text/html" } }),
+};
 
-// ---------------------------------------------------------------------
-// MeetRoom
-// ---------------------------------------------------------------------
-
-test("a room exists only once created, and only once", async () => {
-  const r = room();
-  assert.deepEqual(await (await r.fetch(new Request("https://room/info"))).json(), { exists: false });
-  assert.equal((await r.fetch(new Request("https://room/ws", { headers: { Upgrade: "websocket" } }))).status, 404);
-  const bad = await r.fetch(new Request("https://room/create", { method: "POST", headers: { "X-Meet-Code": "nope" } }));
-  assert.equal(bad.status, 400);
-  await r.fetch(new Request("https://room/create", { method: "POST", headers: { "X-Meet-Code": "kfr-tmb-wad" } }));
-  assert.equal(r.ctx.storage.alarm > Date.now() + ROOM_KEPT_MS - 5000, true);
-  const again = await r.fetch(new Request("https://room/create", { method: "POST", headers: { "X-Meet-Code": "kfr-tmb-wad" } }));
-  assert.equal(again.status, 409);
-});
-
-test("joining: welcome with the namespaces, and everyone else hears of it", async () => {
-  const r = await created();
-  const ada = await r.join({ name: "Ada" });
-  const [welcome] = ada.of("welcome");
-  assert.equal(welcome.namespace, "dineshadhi/meet/kfr-tmb-wad");
-  assert.equal(welcome.prefix, `dineshadhi/meet/kfr-tmb-wad/${welcome.self.id}`);
-  assert.equal(welcome.relay, "https://relay.example/pubsub");
-  assert.deepEqual(welcome.peers, []);
-  assert.equal(welcome.self.name, "Ada");
-
-  const bob = await r.join({ name: "Bob", cam: false });
-  const bobWelcome = bob.of("welcome")[0];
-  assert.deepEqual(bobWelcome.peers.map((p) => p.name), ["Ada"]);
-  const [join] = ada.of("join");
-  assert.equal(join.peer.name, "Bob");
-  assert.equal(join.peer.cam, false);
-  assert.equal(join.back, false);
-
-  // "Bob joined" is a chat line, kept for people who come later.
-  const lines = ada.of("chat").map((m) => m.message);
-  assert.deepEqual(lines.map((m) => [m.kind, m.name]), [["join", "Ada"], ["join", "Bob"]]);
-  const info = await (await r.fetch(new Request("https://room/info"))).json();
-  assert.deepEqual(info, { exists: true, count: 2, people: ["Ada", "Bob"] });
-});
-
-test("updates and media go to everyone; bad media is dropped", async () => {
-  const r = await created();
-  const ada = await r.join({ name: "Ada" });
-  const bob = await r.join({ name: "Bob" });
-  await r.webSocketMessage(ada, JSON.stringify({ type: "update", mic: false, hand: true, media: { audio: 11, video: 12, evil: "x" } }));
-  const [update] = bob.of("update");
-  assert.equal(update.peer.mic, false);
-  assert.equal(update.peer.hand, true);
-  assert.deepEqual(update.peer.media, { audio: 11, video: 12 });
-  // The sender hears it too, to confirm.
-  assert.equal(ada.of("update").length, 1);
-});
-
-test("chat: kept, cleaned, sent to everyone and to later joiners", async () => {
-  const r = await created();
-  const ada = await r.join({ name: "Ada" });
-  await r.webSocketMessage(ada, JSON.stringify({ type: "chat", text: "  hello  " }));
-  await r.webSocketMessage(ada, JSON.stringify({ type: "chat", text: "   " }));
-  const texts = ada.of("chat").map((m) => m.message).filter((m) => m.kind === "text");
-  assert.deepEqual(texts.map((m) => m.text), ["hello"]);
-  const bob = await r.join({ name: "Bob" });
-  const history = bob.of("welcome")[0].chat;
-  assert.deepEqual(history.map((m) => [m.kind, m.name, m.text]), [["join", "Ada", ""], ["text", "Ada", "hello"]]);
-});
-
-test("nothing but hello before hello, and bad input is refused", async () => {
-  const r = await created();
-  const ws = new FakeSocket(r.ctx);
-  r.sockets.add(ws);
-  ws.serializeAttachment({ relay: "", id: null });
-  await r.webSocketMessage(ws, JSON.stringify({ type: "chat", text: "hi" }));
-  await r.webSocketMessage(ws, "not json");
-  await r.webSocketMessage(ws, "x".repeat(9000));
-  await r.webSocketMessage(ws, new ArrayBuffer(4));
-  assert.equal(ws.of("error").length, 4);
-  assert.equal(ws.of("chat").length, 0);
-});
-
-test("leaving: tiles go at once, the chat line after the grace time", async () => {
-  const r = await created();
-  const ada = await r.join({ name: "Ada" });
-  const bob = await r.join({ name: "Bob" });
-  const bobId = bob.of("welcome")[0].self.id;
-  await r.drop(bob);
-  assert.deepEqual(ada.of("leave"), [{ type: "leave", id: bobId }]);
-  assert.equal(ada.of("chat").some((m) => m.message.kind === "leave"), false);
-  const due = r.ctx.storage.alarm;
-  assert.ok(due >= Date.now() + LEAVE_GRACE_MS - 1000 && due <= Date.now() + LEAVE_GRACE_MS + 1000);
-
-  // Too soon: nothing yet.
-  await r.alarm();
-  assert.equal(ada.of("chat").some((m) => m.message.kind === "leave"), false);
-  // Later: "Bob left".
-  r.sql.exec(`UPDATE leaving SET at = at - ?`, LEAVE_GRACE_MS + 1);
-  await r.alarm();
-  const left = ada.of("chat").map((m) => m.message).filter((m) => m.kind === "leave");
-  assert.deepEqual(left.map((m) => m.name), ["Bob"]);
-});
-
-test("a reload within the grace time is not a leave and a join", async () => {
-  const r = await created();
-  const ada = await r.join({ name: "Ada" });
-  const bob = await r.join({ name: "Bob" });
-  const bobId = bob.of("welcome")[0].self.id;
-  await r.drop(bob);
-  const back = await r.join({ name: "Bob", resume: bobId, joinedAt: 123, media: { video: 9 } });
-  const welcome = back.of("welcome")[0];
-  assert.equal(welcome.self.id, bobId, "the same id, so the same namespace");
-  assert.equal(welcome.self.joinedAt, 123);
-  assert.deepEqual(welcome.self.media, { video: 9 });
-  assert.equal(ada.of("join").at(-1).back, true);
-  r.sql.exec(`UPDATE leaving SET at = at - ?`, LEAVE_GRACE_MS + 1);
-  await r.alarm();
-  const kinds = ada.of("chat").map((m) => [m.message.kind, m.message.name]);
-  assert.deepEqual(kinds, [["join", "Ada"], ["join", "Bob"]]);
-});
-
-test("an id in use cannot be taken by someone else", async () => {
-  const r = await created();
-  const ada = await r.join({ name: "Ada" });
-  const adaId = ada.of("welcome")[0].self.id;
-  const eve = await r.join({ name: "Eve", resume: adaId });
-  assert.notEqual(eve.of("welcome")[0].self.id, adaId);
-});
-
-test("an empty room clears its chat after a day and is deleted after thirty days unused", async () => {
-  const r = await created();
-  const ada = await r.join({ name: "Ada" });
-  await r.webSocketMessage(ada, JSON.stringify({ type: "chat", text: "hi" }));
-  await r.drop(ada);
-  r.sql.exec(`UPDATE leaving SET at = at - ?`, LEAVE_GRACE_MS + 1);
-  await r.alarm();
-  // The chat waits a day.
-  assert.ok(Math.abs(r.ctx.storage.alarm - (Date.now() + CHAT_KEPT_MS)) < 5000);
-  r.setMeta("used", Date.now() - CHAT_KEPT_MS - 1);
-  await r.alarm();
-  assert.equal(r.sql.exec(`SELECT COUNT(*) AS n FROM chat`).toArray()[0].n, 0);
-  assert.ok(r.ctx.storage.alarm > Date.now() + ROOM_KEPT_MS - CHAT_KEPT_MS - 5000);
-  r.setMeta("used", Date.now() - ROOM_KEPT_MS - 1);
-  await r.alarm();
-  assert.equal(r.ctx.storage.deleted, true);
-});
-
-test("a room with people in it is never cleared", async () => {
-  const r = await created();
-  await r.join({ name: "Ada" });
-  r.setMeta("used", Date.now() - ROOM_KEPT_MS - 1);
-  await r.alarm();
-  assert.notEqual(r.ctx.storage.deleted, true);
-  assert.equal(r.ctx.storage.alarm, null);
-});
-
-// ---------------------------------------------------------------------
-// Routes
-// ---------------------------------------------------------------------
-
-function namespaceStub() {
-  const rooms = new Map();
-  return {
-    rooms,
-    idFromName: (name) => name,
-    get: (id) => {
-      if (!rooms.has(id)) rooms.set(id, room());
-      const r = rooms.get(id);
-      return { fetch: (input, init) => r.fetch(input instanceof Request ? input : new Request(input, init)) };
-    },
-  };
-}
-
-const assets = { fetch: async (req) => new Response(`asset ${new URL(req.url).pathname}`, { headers: { "Content-Type": "text/html" } }) };
-
-function env(extra = {}) {
-  return {
+/** An env whose Durable Object namespace holds real MeetRooms. */
+function makeEnv(vars = {}) {
+  const objects = new Map();
+  const env = {
     ASSETS: assets,
-    MEET_ROOM: namespaceStub(),
     MEET_RELAY_BASE: "https://relay.example/",
     MEET_RELAY_TOKEN: " pubsub\n",
     TURNSTILE_SITE_KEY: "site-key",
     TURNSTILE_SECRET_KEY: "secret-key",
-    ...extra,
+    ...vars,
+    MEET_ROOM: {
+      idFromName: (name) => name,
+      get(id) {
+        if (!objects.has(id)) objects.set(id, new MeetRoom(fakeCtx(), env));
+        const object = objects.get(id);
+        return { fetch: (input, init) => object.fetch(input instanceof Request ? input : new Request(input, init)) };
+      },
+    },
   };
+  env.objects = objects;
+  return env;
 }
+
+const MEET = "https://meet.dineshadhi.com";
+const call = (env, path, init) => worker.fetch(new Request(`${MEET}${path}`, init), env, {});
+const start = (env, body = { turnstile: "token" }) =>
+  call(env, "/api/meet", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 /** Turnstile's siteverify, answered here. */
 async function withSiteverify(answer, fn) {
@@ -342,7 +131,7 @@ async function withSiteverify(answer, fn) {
   globalThis.fetch = async (url, init) => {
     if (String(url).startsWith("https://challenges.cloudflare.com/turnstile/v0/siteverify")) {
       calls.push(init);
-      return Response.json(answer);
+      return RealResponse.json(answer);
     }
     return real(url, init);
   };
@@ -353,113 +142,222 @@ async function withSiteverify(answer, fn) {
   }
 }
 
-const create = (e, body = { turnstile: "token" }) =>
-  worker.fetch(new Request("https://meet.dineshadhi.com/api/meet", { method: "POST", body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }), e);
+/** Starts a meeting with a passing check; returns its code. */
+async function newMeeting(env) {
+  return withSiteverify({ success: true, action: "create-meeting" }, async () => {
+    const r = await start(env);
+    assert.equal(r.status, 201);
+    return (await r.json()).room;
+  });
+}
 
-test("meet host: the app at / and at every code, typed codes fixed", async () => {
-  const e = env();
-  const home = await worker.fetch(new Request("https://meet.dineshadhi.com/"), e);
-  assert.equal(await home.text(), "asset /meet/");
-  assert.match(home.headers.get("Content-Security-Policy"), /script-src 'self'/);
-  const page = await worker.fetch(new Request("https://meet.dineshadhi.com/kfr-tmb-wad"), e);
-  assert.equal(await page.text(), "asset /meet/");
-  assert.match(page.headers.get("Content-Security-Policy"), /script-src 'self'/);
-  const typed = await worker.fetch(new Request("https://meet.dineshadhi.com/KFRTMBWAD"), e);
-  assert.equal(typed.status, 301);
-  assert.equal(typed.headers.get("Location"), "https://meet.dineshadhi.com/kfr-tmb-wad");
-  const file = await worker.fetch(new Request("https://meet.dineshadhi.com/meet/app/meet.js"), e);
-  assert.equal(await file.text(), "asset /meet/app/meet.js");
-  const css = await worker.fetch(new Request("https://meet.dineshadhi.com/_astro/global.abc.css"), e);
-  assert.equal(await css.text(), "asset /_astro/global.abc.css");
-  const post = await worker.fetch(new Request("https://meet.dineshadhi.com/kfr-tmb-wad", { method: "POST" }), e);
-  assert.equal(post.status, 405);
+/** Joins a meeting as one person; returns their socket after the welcome. */
+async function join(env, code, name) {
+  const r = await call(env, `/api/meet/${code}/ws`, { headers: { Upgrade: "websocket", "Sec-WebSocket-Key": "abc" } });
+  assert.equal(r.status, 101);
+  const object = env.objects.get(code);
+  const ws = object.ctx.sockets.at(-1);
+  await object.webSocketMessage(ws, JSON.stringify({ type: "hello", name }));
+  return ws;
+}
+
+// --- Codes and the relay --------------------------------------------------
+
+test("typed codes and links become the code", () => {
+  assert.equal(parseCode("kfr-tmb-wad"), "kfr-tmb-wad");
+  assert.equal(parseCode("  KFR TMB WAD "), "kfr-tmb-wad");
+  assert.equal(parseCode("https://meet.dineshadhi.com/join/kfr-tmb-wad?x=1"), "kfr-tmb-wad");
+  assert.equal(parseCode("https://meet.dineshadhi.com/kfr-tmb-wad"), "kfr-tmb-wad");
+  assert.equal(parseCode("kfr-tmb-wa"), null);
+  assert.equal(parseCode(""), null);
 });
 
-test("meet host: the blog's pages go to dineshadhi.com", async () => {
-  const e = env();
-  const blog = await worker.fetch(new Request("https://meet.dineshadhi.com/posts/sansio/?a=1"), e);
+test("the relay token is cleaned up, and the relay URL is the base plus the token", () => {
+  assert.equal(relayToken('  "Bearer abc"  '), "abc");
+  assert.equal(relayToken("https://draft-18.cloudflare.mediaoverquic.com/tok3n/"), "tok3n");
+  assert.equal(meetRelayUrl({ MEET_RELAY_BASE: "https://relay.example/", MEET_RELAY_TOKEN: " t\n" }), "https://relay.example/t");
+  assert.equal(meetRelayUrl({ MEET_RELAY_TOKEN: "t" }), "https://draft-18.cloudflare.mediaoverquic.com/t");
+  assert.equal(meetRelayUrl({}), null);
+});
+
+// --- The page and its addresses ---------------------------------------------
+
+test("meet host: the page at / and at /join/<code>, with Meet's headers", async () => {
+  const env = makeEnv();
+  for (const path of ["/", "/join/kfr-tmb-wad", "/join/not-a-meeting"]) {
+    const r = await call(env, path);
+    assert.equal(r.status, 200, path);
+    assert.equal(await r.text(), "asset /meet/", path);
+    assert.match(r.headers.get("Content-Security-Policy"), /script-src 'self' https:\/\/challenges\.cloudflare\.com/);
+    assert.equal(r.headers.get("Cache-Control"), "no-cache");
+  }
+  assert.equal((await call(env, "/join/kfr-tmb-wad", { method: "POST" })).status, 405);
+});
+
+test("meet host: older and loosely typed meeting links go to /join/<code>", async () => {
+  const env = makeEnv();
+  for (const [path, to] of [
+    ["/kfr-tmb-wad", "/join/kfr-tmb-wad"],
+    ["/KFRTMBWAD?x=1", "/join/kfr-tmb-wad?x=1"],
+    ["/r/kfr-tmb-wad", "/join/kfr-tmb-wad"],
+    ["/join/KFR-TMB-WAD/", "/join/kfr-tmb-wad"],
+  ]) {
+    const r = await call(env, path);
+    assert.equal(r.status, 301, path);
+    assert.equal(r.headers.get("Location"), `${MEET}${to}`, path);
+  }
+  assert.equal(meetPathRedirect("/join/kfr-tmb-wad"), null);
+  assert.equal(meetPathRedirect("/favicon.jpg"), null);
+});
+
+test("meet host: the page's files are served, the blog's pages go to dineshadhi.com", async () => {
+  const env = makeEnv();
+  assert.equal(await (await call(env, "/meet/app/meet.js")).text(), "asset /meet/app/meet.js");
+  assert.equal(await (await call(env, "/meet/moqqy/meet/index.js")).text(), "asset /meet/moqqy/meet/index.js");
+  assert.equal(await (await call(env, "/_astro/global.abc.css")).text(), "asset /_astro/global.abc.css");
+  const blog = await call(env, "/posts/sansio/?a=1");
   assert.equal(blog.status, 301);
   assert.equal(blog.headers.get("Location"), "https://dineshadhi.com/posts/sansio/?a=1");
-  const api = await worker.fetch(new Request("https://meet.dineshadhi.com/api/nope"), e);
-  assert.equal(api.status, 404);
+  assert.equal((await call(env, "/api/nothing")).status, 404);
+  assert.equal((await call(env, "/api/meet/%zz")).status, 404, "a broken escape names no meeting");
 });
 
 test("main site: served as before, with /meet links sent to the meet host", async () => {
-  const e = env();
-  const home = await worker.fetch(new Request("https://dineshadhi.com/"), e);
+  const env = makeEnv();
+  const home = await worker.fetch(new Request("https://dineshadhi.com/"), env, {});
   assert.equal(await home.text(), "asset /");
   assert.equal(home.headers.get("Content-Security-Policy"), null, "the blog's headers are left alone");
-  const post = await worker.fetch(new Request("https://dineshadhi.com/posts/sansio/"), e);
-  assert.equal(await post.text(), "asset /posts/sansio/");
   for (const [path, to] of [
-    ["/meet", "https://meet.dineshadhi.com/"],
-    ["/meet/", "https://meet.dineshadhi.com/"],
-    ["/meet/kfr-tmb-wad", "https://meet.dineshadhi.com/kfr-tmb-wad"],
+    ["/meet", `${MEET}/`],
+    ["/meet/", `${MEET}/`],
+    ["/meet/kfr-tmb-wad", `${MEET}/join/kfr-tmb-wad`],
+    ["/meet/KFRTMBWAD", `${MEET}/join/kfr-tmb-wad`],
   ]) {
-    const r = await worker.fetch(new Request(`https://dineshadhi.com${path}`), e);
+    const r = await worker.fetch(new Request(`https://dineshadhi.com${path}`), env, {});
     assert.equal(r.status, 302, path);
     assert.equal(r.headers.get("Location"), to, path);
   }
-  // The meeting page's files are only assets there; no Meet API on the main host.
-  assert.equal(await (await worker.fetch(new Request("https://dineshadhi.com/meet/app/meet.js"), e)).text(), "asset /meet/app/meet.js");
-  assert.equal(await (await worker.fetch(new Request("https://dineshadhi.com/api/meet/config"), e)).text(), "asset /api/meet/config");
+  const api = await worker.fetch(new Request("https://dineshadhi.com/api/config"), env, {});
+  assert.equal(await api.text(), "asset /api/config", "no Meet API on the main host");
 });
 
-test("/api/meet/config says what works", async () => {
-  const on = await (await worker.fetch(new Request("https://meet.dineshadhi.com/api/meet/config"), env())).json();
-  assert.deepEqual(on, { rooms: true, media: true, create: { turnstileSiteKey: "site-key" } });
-  const off = await (await worker.fetch(new Request("https://meet.dineshadhi.com/api/meet/config"), { ASSETS: assets })).json();
-  assert.deepEqual(off, { rooms: false, media: false, create: null });
+// --- Settings, starting and joining ----------------------------------------
+
+test("GET /api/config says what works, and holds no secrets", async () => {
+  const env = makeEnv();
+  const r = await call(env, "/api/config");
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get("Cache-Control"), "no-store");
+  const body = await r.json();
+  assert.deepEqual(body, {
+    features: ["chat", "screen", "hand"],
+    create: "turnstile",
+    turnstileSiteKey: "site-key",
+    maxParticipants: 0,
+    media: true,
+    relayOrigin: "https://relay.example",
+  });
+  assert.ok(!JSON.stringify(body).includes("pubsub") && !JSON.stringify(body).includes("secret-key"));
+  assert.deepEqual(await (await call(env, "/api/meet/config")).json(), body, "the older address answers the same");
+  assert.equal((await call(env, "/api/config", { method: "POST" })).status, 405);
+  assert.deepEqual(meetConfig({}), { features: ["chat", "screen", "hand"], create: "closed", turnstileSiteKey: "", maxParticipants: 0, media: false, relayOrigin: "" });
 });
 
-test("creating a meeting needs a passing Turnstile check with the create action", async () => {
-  const e = env();
+test("starting a meeting needs a passing Turnstile check with the create action", async () => {
+  const env = makeEnv();
   await withSiteverify({ success: true, action: "create-meeting" }, async (calls) => {
-    const r = await create(e);
+    const r = await start(env);
     assert.equal(r.status, 201);
-    const { code, url } = await r.json();
-    assert.match(code, CODE_PATTERN);
-    assert.equal(url, `https://meet.dineshadhi.com/${code}`);
+    const { room } = await r.json();
+    assert.match(room, CODE_PATTERN);
     assert.equal(calls.length, 1);
-    const info = await (await worker.fetch(new Request(`https://meet.dineshadhi.com/api/meet/${code}`), e)).json();
-    assert.deepEqual(info, { exists: true, count: 0, people: [] });
+    assert.deepEqual(await (await call(env, `/api/meet/${room}`)).json(), { exists: true, count: 0, people: [] });
   });
   await withSiteverify({ success: true, action: "publish" }, async () => {
-    assert.equal((await create(e)).status, 403, "a token made for another action does not create meetings");
+    assert.equal((await start(env)).status, 403, "a token made for another action starts nothing");
   });
-  await withSiteverify({ success: false }, async () => {
-    assert.equal((await create(e)).status, 403);
+  await withSiteverify({ success: false }, async (calls) => {
+    assert.equal((await start(env)).status, 403);
+    assert.equal((await start(env, {})).status, 403, "no token");
+    assert.equal(calls.length, 1, "no token is never sent to Turnstile");
   });
-  assert.equal((await create(e, {})).status, 400);
-  assert.equal((await create(env({ TURNSTILE_SECRET_KEY: undefined }))).status, 503);
-  assert.equal((await create({ ASSETS: assets })).status, 503);
-  const get = await worker.fetch(new Request("https://meet.dineshadhi.com/api/meet"), e);
-  assert.equal(get.status, 405);
+  await withSiteverify({ success: true }, async () => {
+    assert.equal((await start(makeEnv({ TURNSTILE_SECRET_KEY: undefined }))).status, 403, "without both keys nobody starts meetings");
+  });
+  assert.equal((await call(env, "/api/meet")).status, 405);
 });
 
-test("joining needs no check, only a meeting that exists", async () => {
-  const e = env();
-  const missing = await (await worker.fetch(new Request("https://meet.dineshadhi.com/api/meet/kfr-tmb-wad"), e)).json();
-  assert.deepEqual(missing, { exists: false });
-  const notWs = await worker.fetch(new Request("https://meet.dineshadhi.com/api/meet/kfr-tmb-wad/ws"), e);
-  assert.equal(notWs.status, 426);
-  const badCode = await worker.fetch(new Request("https://meet.dineshadhi.com/api/meet/abc/ws"), e);
-  assert.equal(badCode.status, 404);
+test("joining hands out the relay URL and this site's namespace", async () => {
+  const env = makeEnv();
+  const code = await newMeeting(env);
+  const ada = await join(env, code, "Ada");
+  const welcome = ada.last("welcome");
+  assert.equal(welcome.relay, "https://relay.example/pubsub");
+  assert.equal(welcome.namespace, `dineshadhi/meet/${code}`);
+  const bob = await join(env, code, "Bob");
+  assert.deepEqual(bob.last("welcome").peers.map((p) => p.name), ["Ada"]);
+  assert.deepEqual(await (await call(env, `/api/meet/${code}`)).json(), { exists: true, count: 2, people: ["Ada", "Bob"] });
 });
 
-test("the socket request carries the relay URL to the room, and only there", async () => {
-  let seen = null;
-  const e = env({
-    MEET_ROOM: { idFromName: (n) => n, get: () => ({ fetch: async (req) => ((seen = req), new Response("ok")) }) },
-  });
-  await worker.fetch(new Request("https://meet.dineshadhi.com/api/meet/kfr-tmb-wad/ws", { headers: { Upgrade: "websocket", "Sec-WebSocket-Key": "k" } }), e);
-  assert.equal(seen.headers.get("X-Meet-Relay"), "https://relay.example/pubsub");
-  assert.equal(seen.headers.get("Sec-WebSocket-Key"), "k");
-  // Without a relay token, calls have chat but no media.
-  await worker.fetch(new Request("https://meet.dineshadhi.com/api/meet/kfr-tmb-wad/ws", { headers: { Upgrade: "websocket" } }), env({ ...e, MEET_RELAY_TOKEN: undefined }));
-  assert.equal(seen.headers.get("X-Meet-Relay"), "");
+test("without a relay token, meetings have chat but no video", async () => {
+  const env = makeEnv({ MEET_RELAY_TOKEN: undefined });
+  assert.equal((await (await call(env, "/api/config")).json()).media, false);
+  const code = await newMeeting(env);
+  const ada = await join(env, code, "Ada");
+  assert.ok(!ada.last("welcome").relay);
 });
 
-test("meetFetch leaves other paths alone", async () => {
-  assert.equal(await meetFetch(new Request("https://meet.dineshadhi.com/blog/"), {}, new URL("https://meet.dineshadhi.com/blog/"), {}), null);
+test("a meeting that was never made cannot be joined", async () => {
+  const env = makeEnv();
+  assert.deepEqual(await (await call(env, "/api/meet/kfr-tmb-wad")).json(), { exists: false });
+  assert.equal((await call(env, "/api/meet/kfr-tmb-wad/ws")).status, 426, "only a WebSocket joins");
+  assert.equal((await call(env, "/api/meet/abc/ws")).status, 404);
+});
+
+// --- Meetings from before the library ---------------------------------------
+
+/** A meeting as the old room kept it: its own SQLite tables. */
+function oldMeeting(code, { used = Date.now() - 60_000 } = {}) {
+  const storage = sqliteStorage();
+  const sql = storage.sql;
+  sql.exec(`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+  sql.exec(`CREATE TABLE chat (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'text', sender TEXT NOT NULL, name TEXT NOT NULL, text TEXT NOT NULL)`);
+  sql.exec(`CREATE TABLE leaving (id TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL)`);
+  for (const [k, v] of [["code", code], ["created", used - 1000], ["used", used]]) sql.exec(`INSERT INTO meta (key, value) VALUES (?, ?)`, k, String(v));
+  sql.exec(`INSERT INTO chat (at, sender, name, text) VALUES (?, ?, ?, ?)`, used, "x", "Ada", "hello");
+  return storage;
+}
+
+const tables = (storage) => storage.sql.exec(`SELECT name FROM sqlite_master WHERE type = 'table'`).toArray().map((r) => r.name).filter((n) => !n.startsWith("sqlite_"));
+
+test("a meeting made before the library keeps working at its link", async () => {
+  const env = makeEnv();
+  const used = Date.now() - 60_000;
+  const storage = oldMeeting("kfr-tmb-wad", { used });
+  env.objects.set("kfr-tmb-wad", new MeetRoom(fakeCtx(storage), env));
+  assert.deepEqual(await (await call(env, "/api/meet/kfr-tmb-wad")).json(), { exists: true, count: 0, people: [] });
+  assert.deepEqual(tables(storage), [], "the old tables are gone");
+  assert.equal(await storage.get("meta:room"), "kfr-tmb-wad");
+  assert.equal(await storage.get("meta:used"), used, "it keeps its last use, so it is still cleared on time");
+  assert.ok(await storage.getAlarm(), "and its clean-up is scheduled");
+  const ada = await join(env, "kfr-tmb-wad", "Ada");
+  assert.equal(ada.last("welcome").namespace, "dineshadhi/meet/kfr-tmb-wad");
+});
+
+test("an old meeting's alarm moves it over too", async () => {
+  const env = makeEnv();
+  const storage = oldMeeting("kfr-tmb-wad");
+  const room = new MeetRoom(fakeCtx(storage), env);
+  await room.alarm();
+  assert.deepEqual(tables(storage), []);
+  assert.equal(await storage.get("meta:room"), "kfr-tmb-wad");
+});
+
+test("a room with no old tables is left as it is", async () => {
+  const env = makeEnv();
+  const storage = sqliteStorage();
+  const room = new MeetRoom(fakeCtx(storage), env);
+  const r = await room.fetch(new Request("https://room/info"));
+  assert.deepEqual(await r.json(), { exists: false });
+  assert.equal(await storage.get("meta:room"), undefined);
 });

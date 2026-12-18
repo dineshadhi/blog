@@ -30,6 +30,9 @@ import {
 } from "./wire.js";
 import { DataStreamDecoder, DEFAULT_PRIORITY, ObjectStatus, SubgroupEncoder, encodeSubgroupHeader, subgroupHeader } from "./data.js";
 
+import { withDeadline, connectionTimeout } from "./deadline.js";
+import { StreamReader } from "./stream-reader.js";
+
 /** The WebTransport subprotocol for this draft. */
 export const MOQT_PROTOCOL = "moqt-18";
 
@@ -59,55 +62,6 @@ const asNamespace = (ns) =>
   typeof ns === "string" ? namespaceFromPath(ns) : ns.map((f) => (typeof f === "string" ? utf8(f) : f));
 const asName = (n) => (typeof n === "string" ? utf8(n) : n);
 const trackKey = (ns, name) => `${namespaceToPath(ns)}\u0000${fromUtf8(name)}`;
-
-/** Buffers a readable byte stream and parses frames from it. */
-class StreamReader {
-  constructor(readable) {
-    this.reader = readable.getReader();
-    this.buf = new Uint8Array(0);
-    this.ended = false;
-  }
-
-  async fill() {
-    const { value, done } = await this.reader.read();
-    if (done) {
-      this.ended = true;
-      return false;
-    }
-    const next = new Uint8Array(this.buf.length + value.length);
-    next.set(this.buf);
-    next.set(value, this.buf.length);
-    this.buf = next;
-    return true;
-  }
-
-  /** The next frame `parse` accepts, or null at a clean end of stream. */
-  async next(parse) {
-    for (;;) {
-      if (this.buf.length) {
-        const r = parse(this.buf);
-        if (r) {
-          this.buf = this.buf.slice(r.used);
-          return r;
-        }
-      }
-      if (this.ended || !(await this.fill())) {
-        if (this.buf.length) throw new ProtocolError("stream ended mid-message");
-        return null;
-      }
-    }
-  }
-
-  take() {
-    const b = this.buf;
-    this.buf = new Uint8Array(0);
-    return b;
-  }
-
-  cancel(reason) {
-    this.reader.cancel(reason).catch(() => {});
-  }
-}
 
 /** Stream reset code for a cancelled request (draft-18 §3.3.3). */
 const CANCELLED = 0x1;
@@ -173,20 +127,40 @@ export class MoqSession {
   /**
    * Opens a WebTransport session to `url` and exchanges SETUP.
    * Options: implementation (sent as MOQT_IMPLEMENTATION), WebTransport
-   * (a constructor, for tests), webTransportOptions.
+   * (a constructor, for tests), webTransportOptions, signal (AbortSignal),
+   * timeoutMs (deadline for readiness and SETUP, default 15000).
    */
   static async connect(url, options = {}) {
+    const timeoutMs = connectionTimeout(options.timeoutMs);
     const WT = options.WebTransport ?? globalThis.WebTransport;
     if (!WT) throw new Error("This browser has no WebTransport.");
+    options.signal?.throwIfAborted();
     const wt = new WT(url, { protocols: [MOQT_PROTOCOL], ...(options.webTransportOptions ?? {}) });
-    await wt.ready;
-    if (wt.protocol && wt.protocol !== MOQT_PROTOCOL) {
-      wt.close({ closeCode: CloseCode.PROTOCOL_VIOLATION, reason: "wrong subprotocol" });
-      throw new Error(`relay chose subprotocol ${wt.protocol}`);
+    // closed may reject before ready, before the session installs its handler.
+    wt.closed.catch(() => {});
+    let session, cancelled = false;
+    const close = () => {
+      cancelled = true;
+      if (session) session.close(0, "connection cancelled");
+      else { try { wt.close({ closeCode: 0, reason: "connection cancelled" }); } catch { /* Already closed. */ } }
+    };
+    try {
+      return await withDeadline(async () => {
+        await wt.ready;
+        if (cancelled) throw new DOMException("Connection cancelled", "AbortError");
+        if (wt.protocol && wt.protocol !== MOQT_PROTOCOL) {
+          wt.close({ closeCode: CloseCode.PROTOCOL_VIOLATION, reason: "wrong subprotocol" });
+          throw new Error(`relay chose subprotocol ${wt.protocol}`);
+        }
+        session = new MoqSession(wt, { role: "client", ...options });
+        await session.start();
+        if (cancelled) throw new DOMException("Connection cancelled", "AbortError");
+        return session;
+      }, { signal: options.signal, timeoutMs, onCancel: close });
+    } catch (error) {
+      close();
+      throw error;
     }
-    const session = new MoqSession(wt, { role: "client", ...options });
-    await session.start();
-    return session;
   }
 
   /** Wraps an open WebTransport. Call start() next. */
@@ -212,6 +186,7 @@ export class MoqSession {
       this.resolveSetup = resolve;
       this.rejectSetup = reject;
     });
+    this.peerSetup.catch(() => {}); // Closing during a blocked SETUP write may reject before start() awaits it.
     this.closed = new Promise((resolve) => (this.resolveClosed = resolve));
     wt.closed.then(
       (info) => this.shutdown(info?.reason ? `closed: ${info.reason}` : "closed"),
@@ -414,7 +389,12 @@ export class MoqSession {
       for (;;) {
         const { value, done } = await streams.read();
         if (done) return;
-        this.readRequest(value).catch((e) => this.fail(e));
+        // Only a malformed request is the peer's fault. A request stream
+        // that is reset, or whose asker stops reading (a viewer that left
+        // while the relay was asking), ends that request alone.
+        this.readRequest(value).catch((e) => {
+          if (e instanceof ProtocolError) this.fail(e);
+        });
       }
     } catch {
       // The session is closing.
@@ -456,10 +436,12 @@ export class MoqSession {
           return;
         }
       }
-    } catch (e) {
-      // A malformed stream is the peer's fault and ends the session; a
-      // reset one only loses the rest of its objects.
-      if (e instanceof ProtocolError) throw e;
+    } catch {
+      // A reset stream only loses the rest of its objects. So does a
+      // malformed one: data streams carry what other publishers sent
+      // through the relay, so one bad or oversized object from someone
+      // else must not close this whole session. Stop reading it.
+      reader.cancel();
     } finally {
       if (header) this.dataStreamEnded(header.trackAlias);
     }
@@ -553,8 +535,8 @@ export class MoqSession {
     // and the peer holds any that overtake SUBSCRIBE_OK.
     const served = { requestId: m.requestId, alias, writer, ended: false, streams: 0, open: new Set() };
     track.addSubscriber(served);
-    await writer.write(encodeMessage({ type: "SUBSCRIBE_OK", trackAlias: alias, params, trackProperties: [] }));
     try {
+      await writer.write(encodeMessage({ type: "SUBSCRIBE_OK", trackAlias: alias, params, trackProperties: [] }));
       for (;;) {
         const f = await reader.next(parseMessage);
         // A cancelled request (draft-18) throws here; UNSUBSCRIBE is what
@@ -562,7 +544,8 @@ export class MoqSession {
         if (!f || f.message.type === "UNSUBSCRIBE") break;
       }
     } catch {
-      // A broken request stream ends the subscription too.
+      // A broken request stream ends the subscription too, as does one
+      // whose asker stopped reading before SUBSCRIBE_OK went out.
     }
     track.removeSubscriber(served);
     writer.close().catch(() => {});
