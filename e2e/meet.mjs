@@ -148,6 +148,11 @@ try {
   await waitFor("Bob's preview", async () => (await state(bob)).view === "setup");
   if ((await bob.eval(() => location.pathname)) !== `/join/${code}`) throw new Error("the old link did not go to /join/<code>");
   await waitFor("Bob sees Ada is there", () => bob.eval(() => /Ada Lovelace/.test(document.getElementById("setup-who").textContent)));
+  if (MEDIA) {
+    // The check before joining opens the call's real relay session.
+    await waitFor("Bob's relay check", () => bob.eval(() => document.getElementById("setup-relay-retry").textContent !== "Checking…"), 20_000);
+    if (!(await bob.eval(() => document.getElementById("setup-relay").hidden))) throw new Error("the relay check warns although the relay is reachable");
+  }
   await type(bob, "setup-name", "Bob");
   await sleep(1000);
   await screenshot(bob, "3-setup-join-phone");

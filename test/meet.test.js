@@ -255,12 +255,11 @@ test("GET /api/config says what works, and holds no secrets", async () => {
     turnstileSiteKey: "site-key",
     maxParticipants: 0,
     media: true,
-    relayOrigin: "https://relay.example",
   });
   assert.ok(!JSON.stringify(body).includes("pubsub") && !JSON.stringify(body).includes("secret-key"));
   assert.deepEqual(await (await call(env, "/api/meet/config")).json(), body, "the older address answers the same");
   assert.equal((await call(env, "/api/config", { method: "POST" })).status, 405);
-  assert.deepEqual(meetConfig({}), { features: ["chat", "screen", "hand"], create: "closed", turnstileSiteKey: "", maxParticipants: 0, media: false, relayOrigin: "" });
+  assert.deepEqual(meetConfig({}), { features: ["chat", "screen", "hand"], create: "closed", turnstileSiteKey: "", maxParticipants: 0, media: false });
 });
 
 test("starting a meeting needs a passing Turnstile check with the create action", async () => {
@@ -271,7 +270,7 @@ test("starting a meeting needs a passing Turnstile check with the create action"
     const { room } = await r.json();
     assert.match(room, CODE_PATTERN);
     assert.equal(calls.length, 1);
-    assert.deepEqual(await (await call(env, `/api/meet/${room}`)).json(), { exists: true, count: 0, people: [] });
+    assert.deepEqual(await (await call(env, `/api/meet/${room}`)).json(), { exists: true, count: 0, people: [], relay: "https://relay.example/pubsub" }, "the info gives the relay URL, so the joining page can open it first");
   });
   await withSiteverify({ success: true, action: "publish" }, async () => {
     assert.equal((await start(env)).status, 403, "a token made for another action starts nothing");
@@ -296,7 +295,7 @@ test("joining hands out the relay URL and this site's namespace", async () => {
   assert.equal(welcome.namespace, `dineshadhi/meet/${code}`);
   const bob = await join(env, code, "Bob");
   assert.deepEqual(bob.last("welcome").peers.map((p) => p.name), ["Ada"]);
-  assert.deepEqual(await (await call(env, `/api/meet/${code}`)).json(), { exists: true, count: 2, people: ["Ada", "Bob"] });
+  assert.deepEqual(await (await call(env, `/api/meet/${code}`)).json(), { exists: true, count: 2, people: ["Ada", "Bob"], relay: "https://relay.example/pubsub" });
 });
 
 test("without a relay token, meetings have chat but no video", async () => {
@@ -335,7 +334,7 @@ test("a meeting made before the library keeps working at its link", async () => 
   const used = Date.now() - 60_000;
   const storage = oldMeeting("kfr-tmb-wad", { used });
   env.objects.set("kfr-tmb-wad", new MeetRoom(fakeCtx(storage), env));
-  assert.deepEqual(await (await call(env, "/api/meet/kfr-tmb-wad")).json(), { exists: true, count: 0, people: [] });
+  assert.deepEqual(await (await call(env, "/api/meet/kfr-tmb-wad")).json(), { exists: true, count: 0, people: [], relay: "https://relay.example/pubsub" });
   assert.deepEqual(tables(storage), [], "the old tables are gone");
   assert.equal(await storage.get("meta:room"), "kfr-tmb-wad");
   assert.equal(await storage.get("meta:used"), used, "it keeps its last use, so it is still cleared on time");
