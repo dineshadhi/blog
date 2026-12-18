@@ -5,7 +5,7 @@ const posts = (await getCollection('blog')).sort((a, b) => Date.parse(b.data.dat
 const projects = [
   { name: 'moqqy', tag: 'Rust · Media over QUIC', description: 'A sans-I/O implementation of Media over QUIC Transport in Rust, with quinn and quiche backends.' },
   { name: 'props-util', tag: 'Rust · Configuration', description: 'Rust utilities for loading properties files into typed structs.' },
-  { name: 'wt-rs', tag: 'Rust · WebTransport', description: 'A WebTransport implementation in Rust.' },
+  { name: 'moqqy-meet', tag: 'JavaScript · Video calls', description: 'Video calls over Media over QUIC, built on moqqy’s meet library and deployable to Cloudflare in one click.' },
 ];
 ---
 <BaseLayout title="Dinesh Adhithya">

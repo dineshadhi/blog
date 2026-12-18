@@ -1,52 +1,36 @@
 // Meet at meet.dineshadhi.com: video calls over Media over QUIC.
 //
-// Ported from Moqqy Meet (moqqy.com/meet, github.com/dineshadhi/moqqy).
-// Meetings live at the root of meet.dineshadhi.com: /<code>.
+// Built on moqqy's meet library (/meet/moqqy/meet, a copy of moqqy's
+// web/src/meet), like moqqy-meet (github.com/dineshadhi/moqqy-meet), whose
+// app this follows. The library does the call itself:
 //
-// How a call works:
+//   - `Room` joins a call over one WebSocket to the meeting's Durable Object
+//     (worker/meet.js), which says who is in the call, their camera,
+//     microphone and raised hand, which tracks they publish, and the chat.
+//   - Pictures and sound go over Media over QUIC through a relay, never
+//     through the Worker. The Room publishes your tracks and subscribes to
+//     everyone else's; `RemoteTrack.attach()` gives the canvas a person's
+//     video is drawn into.
 //
-//   - Signalling is a Durable Object (worker/meet.js), one per meeting. Over a
-//     WebSocket it tells everyone who is in the call, whether their camera
-//     and microphone are on, which tracks they publish, and the chat.
-//   - Pictures and sound never touch it. They go over Media over QUIC:
-//
-//       meeting namespace       dineshadhi/meet/<code>
-//       each person's namespace dineshadhi/meet/<code>/<person>
-//       their tracks            audio, video, screen
-//
-//     Each person opens one MoQ session to the relay, announces their own
-//     namespace and publishes the tracks that are on. Everyone subscribes to
-//     the others' tracks as the room lists them.
-//   - Turning a camera off ends the video track, so the camera light goes
-//     off. Turning it on publishes "video" again, as a new run whose group
-//     ids start at the clock time, so they are above any earlier run's.
+// This file is only the app around it: the views, the preview before
+// joining, the tiles, the buttons, chat and people, in this site's look.
+// Meetings live at /join/<code> on meet.dineshadhi.com.
 //
 // Copyright the moqqy authors. Licensed under MIT OR Apache-2.0.
 
-import { AudioPlayer, AudioPublisher, MoqError, MoqSession, Playout, VideoPlayer, VideoPublisher } from "/meet/moqqy/index.js";
+import { Room, isMediaSupported, openCamera, openMicrophone, openScreen, parseCode, CAMERA_CONSTRAINTS } from "/meet/moqqy/meet/index.js";
 import { fitTiles } from "/meet/app/fit.js";
+import { checkRelay } from "/meet/app/relay-check.js";
 
 const $ = (id) => document.getElementById(id);
 
-// Same rules as worker/meet.js.
-const CODE_LETTERS = "abcdefghjkmnpqrstuvwxyz";
-const CODE_PATTERN = new RegExp(`^[${CODE_LETTERS}]{3}-[${CODE_LETTERS}]{3}-[${CODE_LETTERS}]{3}$`);
-const CREATE_ACTION = "create-meeting";
-/** The tracks in each person's namespace. */
-const TRACKS = ["audio", "video", "screen"];
-
-const CAM = { maxWidth: 960, maxHeight: 540, fps: 30, bitrate: 900_000, keyframeInterval: 2000 };
-const SCREEN = { maxWidth: 1920, maxHeight: 1080, fps: 15, bitrate: 2_000_000, keyframeInterval: 3000 };
-const VIDEO_CONSTRAINTS = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } };
-const AUDIO_CONSTRAINTS = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
+const TITLE = "Meet — Dinesh Adhithya";
 
 const supported = {
-  media: "WebTransport" in window && "VideoEncoder" in window && "VideoDecoder" in window && "AudioEncoder" in window,
+  media: isMediaSupported(),
   devices: !!navigator.mediaDevices?.getUserMedia,
   screen: !!navigator.mediaDevices?.getDisplayMedia,
 };
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const store = {
   get(key) {
@@ -65,19 +49,7 @@ const store = {
   },
 };
 
-/** A meeting code from a code or link someone typed, or null. */
-export function parseCode(input) {
-  let text = String(input ?? "").trim().toLowerCase();
-  // A link: the code is its last path segment.
-  if (text.includes("/")) text = text.replace(/[?#].*$/, "").replace(/\/+$/, "").split("/").pop();
-  const letters = text.replace(/[^a-z]/g, "");
-  if (letters.length !== 9) return null;
-  const code = `${letters.slice(0, 3)}-${letters.slice(3, 6)}-${letters.slice(6)}`;
-  return CODE_PATTERN.test(code) ? code : null;
-}
-
 function describe(e) {
-  if (e instanceof MoqError) return e.reason || e.message;
   if (e?.name === "NotAllowedError") return "permission was refused";
   if (e?.name === "NotFoundError") return "no device was found";
   if (e?.name === "NotReadableError") return "the device is in use by another app";
@@ -146,36 +118,45 @@ function show(name) {
   requestAnimationFrame(() => $(`view-${name}`).classList.add("shown"));
 }
 
-function ending(title, text, { rejoin = false } = {}) {
+function ending(title, text, { rejoin = false, disconnected = false } = {}) {
   $("end-title").textContent = title;
   $("end-text").textContent = text;
   $("end-rejoin").hidden = !rejoin;
+  $("end-state").hidden = !disconnected;
+  document.title = TITLE;
   show("end");
+  $("end-title").focus();
 }
 
 // ---------------------------------------------------------------------
-// Server configuration
+// The server's settings (GET /api/config)
 // ---------------------------------------------------------------------
 
-let config = { rooms: false, media: false, create: null };
+let config = { features: ["chat", "screen", "hand"], create: "closed", turnstileSiteKey: "", maxParticipants: 0, media: false, relayOrigin: "" };
+const has = (feature) => config.features.includes(feature);
 
 async function loadConfig() {
   try {
-    const r = await fetch("/api/meet/config");
-    if (r.ok) config = await r.json();
+    const r = await fetch("/api/config");
+    if (r.ok) config = { ...config, ...(await r.json()) };
   } catch {
-    // Served without the Worker: nothing works but the pages.
+    // Served without the Worker: only the pages work.
   }
+  document.title = TITLE;
+  $("ctl-chat").hidden = !has("chat");
+  $("tab-chat").hidden = !has("chat");
+  $("ctl-hand").hidden = !has("hand");
 }
 
 // ---------------------------------------------------------------------
-// Turnstile, only to create a meeting
+// Starting a meeting, after a Turnstile check
 // ---------------------------------------------------------------------
 
 const TURNSTILE_SCRIPT = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
 let turnstile = null; // { widget, pending }
 let turnstileLoad = null;
 
+/** The check stays out of sight unless Turnstile needs the person to do something. */
 function loadTurnstile() {
   turnstileLoad ??= new Promise((resolve, reject) => {
     const script = document.createElement("script");
@@ -189,8 +170,8 @@ function loadTurnstile() {
         p[fn](value);
       };
       const widget = window.turnstile.render("#setup-check", {
-        sitekey: config.create.turnstileSiteKey,
-        action: CREATE_ACTION,
+        sitekey: config.turnstileSiteKey,
+        action: "create-meeting",
         execution: "execute",
         appearance: "interaction-only",
         callback: (token) => settle("resolve", token),
@@ -217,20 +198,23 @@ async function botCheck() {
   return token;
 }
 
+/** Makes a meeting (POST /api/meet) and returns its code. */
 async function createMeeting() {
-  const check = await botCheck();
-  const r = await fetch("/api/meet", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ turnstile: check }),
-  });
-  const body = await r.json().catch(() => ({}));
-  if (!r.ok || !body.code) throw new Error(body.error || `The meeting could not be created (${r.status}).`);
-  return body.code;
+  let body = {};
+  if (config.create === "turnstile") {
+    setStatus($("setup-status"), "Checking you're not a bot…");
+    body = { turnstile: await botCheck() };
+  }
+  const r = await fetch("/api/meet", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const answer = await r.json().catch(() => ({}));
+  if (r.status === 403) throw new Error("The bot check did not pass. Try again.");
+  if (!r.ok || !answer.room) throw new Error(answer.error || `The meeting could not be created (${r.status}).`);
+  return answer.room;
 }
 
 // ---------------------------------------------------------------------
-// Local camera and microphone
+// Your camera and microphone. The app opens them for the preview and
+// hands the same tracks to the Room, so joining asks for nothing again.
 // ---------------------------------------------------------------------
 
 const local = {
@@ -245,61 +229,73 @@ const local = {
   micError: "",
 };
 
-async function openTrack(kind, deviceId) {
-  const base = kind === "video" ? VIDEO_CONSTRAINTS : AUDIO_CONSTRAINTS;
-  const get = async (c) => {
-    const stream = await navigator.mediaDevices.getUserMedia({ [kind]: c });
-    return kind === "video" ? stream.getVideoTracks()[0] : stream.getAudioTracks()[0];
-  };
-  if (deviceId) {
-    try {
-      return await get({ ...base, deviceId: { exact: deviceId } });
-    } catch (e) {
-      // The remembered device is gone: use the default one.
-      if (e?.name !== "OverconstrainedError" && e?.name !== "NotFoundError") throw e;
-    }
-  }
-  return get(base);
+const cameraResolutions = {
+  360: { width: 640, height: 360, bitrate: 450_000 },
+  480: { width: 854, height: 480, bitrate: 700_000 },
+  720: { width: 1280, height: 720, bitrate: 1_500_000 },
+  1080: { width: 1920, height: 1080, bitrate: 3_000_000 },
+};
+const DEFAULT_RESOLUTION = "480";
+const savedResolution = store.get("resolution");
+let resolution = savedResolution === "auto" || Object.hasOwn(cameraResolutions, savedResolution)
+  ? savedResolution
+  : DEFAULT_RESOLUTION;
+
+function cameraConstraints() {
+  const size = cameraResolutions[resolution];
+  if (!size) return CAMERA_CONSTRAINTS;
+  return { ...CAMERA_CONSTRAINTS, width: { ideal: size.width }, height: { ideal: size.height } };
 }
 
-/** Opens what is switched on, with one permission prompt where possible. */
-async function openDevices() {
+/**
+ * Opens what is switched on. Calls run one after another, and Join waits
+ * for any still running, so a call is never joined while the camera or
+ * microphone is still opening (or waiting on the browser's permission
+ * prompt): those would then never be sent.
+ */
+let devicesQueue = Promise.resolve();
+let devicesOpening = 0;
+function openDevices() {
+  devicesOpening++;
+  const run = devicesQueue.then(openDevicesNow, openDevicesNow).finally(() => devicesOpening--);
+  devicesQueue = run.catch(() => {});
+  return run;
+}
+
+/** Waits for devices still opening, saying so on the setup page. */
+async function devicesSettled() {
+  if (!devicesOpening) return;
+  setStatus($("setup-status"), "Waiting for your camera and microphone…");
+  await devicesQueue;
+  setStatus($("setup-status"), "");
+}
+
+async function openDevicesNow() {
   if (!supported.devices) {
     local.camError = local.micError = "This browser cannot use a camera or microphone here.";
     return;
   }
-  const wantCam = local.camOn && !local.cam;
-  const wantMic = !local.mic;
-  if (wantCam && wantMic && !local.camId && !local.micId) {
-    try {
-      const both = await navigator.mediaDevices.getUserMedia({ video: VIDEO_CONSTRAINTS, audio: AUDIO_CONSTRAINTS });
-      local.cam = both.getVideoTracks()[0] ?? null;
-      local.mic = both.getAudioTracks()[0] ?? null;
-    } catch {
-      // Try each on its own below, so one missing device does not stop the other.
-    }
+  const [cam, mic] = await Promise.allSettled([
+    local.camOn && !local.cam ? openCamera({ deviceId: local.camId, constraints: cameraConstraints() }) : Promise.resolve(local.cam),
+    !local.mic ? openMicrophone({ deviceId: local.micId }) : Promise.resolve(local.mic),
+  ]);
+  if (cam.status === "fulfilled") {
+    if (cam.value && cam.value !== local.cam) cam.value.addEventListener("ended", cameraLost);
+    local.cam = cam.value;
+    if (local.cam) local.camError = "";
+  } else {
+    local.camError = `Camera: ${describe(cam.reason)}.`;
+    local.camOn = false;
   }
-  if (local.camOn && !local.cam) {
-    try {
-      local.cam = await openTrack("video", local.camId);
-      local.camError = "";
-    } catch (e) {
-      local.camError = `Camera: ${describe(e)}.`;
-      local.camOn = false;
-    }
-  }
-  if (!local.mic) {
-    try {
-      local.mic = await openTrack("audio", local.micId);
-      local.micError = "";
-    } catch (e) {
-      local.micError = `Microphone: ${describe(e)}.`;
-      local.micOn = false;
-    }
+  if (mic.status === "fulfilled") {
+    if (mic.value && mic.value !== local.mic) mic.value.addEventListener("ended", microphoneLost);
+    local.mic = mic.value;
+    local.micError = "";
+  } else {
+    local.micError = `Microphone: ${describe(mic.reason)}.`;
+    local.micOn = false;
   }
   if (local.mic) local.mic.enabled = local.micOn;
-  if (local.cam) local.cam.onended = () => cameraLost();
-  if (local.mic) local.mic.onended = () => microphoneLost();
 }
 
 async function listDevices(cameraSelect, micSelect) {
@@ -333,54 +329,52 @@ async function listDevices(cameraSelect, micSelect) {
   fill(micSelect, "audioinput", micNow, local.micError ? "No microphone available" : "Default microphone");
 }
 
-/** Switches to another camera; in a call, the new one is published. */
+/** Switches to another camera; in a call, the Room sends the new one. */
 async function switchCamera(deviceId) {
   local.camId = deviceId;
   store.set("camId", deviceId);
   if (!local.camOn) return;
   const old = local.cam;
-  local.cam = await openTrack("video", deviceId);
-  local.cam.onended = () => cameraLost();
+  local.cam = await openCamera({ deviceId, constraints: cameraConstraints() });
+  local.cam.addEventListener("ended", cameraLost);
+  if (room) await room.localParticipant.setCameraEnabled(true, { track: local.cam }).catch(trackError);
   old?.stop();
   showLocalVideo();
-  if (call.joined) await publishSafely("video", local.cam);
 }
 
-/** Switches to another microphone; in a call, the new one is published. */
+/** Switches to another microphone; in a call, the Room sends the new one. */
 async function switchMicrophone(deviceId) {
   local.micId = deviceId;
   store.set("micId", deviceId);
   const old = local.mic;
-  local.mic = await openTrack("audio", deviceId);
+  local.mic = await openMicrophone({ deviceId });
   local.mic.enabled = local.micOn;
-  local.mic.onended = () => microphoneLost();
+  local.mic.addEventListener("ended", microphoneLost);
+  if (room) {
+    await room.localParticipant.setMicrophoneEnabled(true, { track: local.mic }).catch(trackError);
+    if (!local.micOn) await room.localParticipant.setMicrophoneEnabled(false);
+  }
   old?.stop();
-  meter.attach(local.mic);
-  if (call.joined) await publishSafely("audio", local.mic);
+  if (view === "setup") meter.attach(local.mic);
 }
 
-function cameraLost() {
-  if (!local.cam || local.cam.readyState !== "ended") return;
+function cameraLost(e) {
+  if (e.target !== local.cam) return;
   local.cam = null;
   local.camOn = false;
   toast("Your camera stopped.");
-  if (call.joined) {
-    unpublish("video");
-    sendUpdate({ cam: false });
-  }
-  syncLocal();
+  showLocalVideo();
+  if (view === "setup") syncSetup();
+  else syncLocal();
 }
 
-function microphoneLost() {
-  if (!local.mic || local.mic.readyState !== "ended") return;
+function microphoneLost(e) {
+  if (e.target !== local.mic) return;
   local.mic = null;
   local.micOn = false;
   toast("Your microphone stopped.");
-  if (call.joined) {
-    unpublish("audio");
-    sendUpdate({ mic: false });
-  }
-  syncLocal();
+  if (view === "setup") syncSetup();
+  else syncLocal();
 }
 
 /** A small level meter for the microphone on the setup screen. */
@@ -402,6 +396,7 @@ const meter = {
   loop() {
     const data = new Uint8Array(this.analyser.fftSize);
     const tick = () => {
+      if (!this.analyser) return;
       this.frame = requestAnimationFrame(tick);
       if (view !== "setup") return;
       this.analyser.getByteTimeDomainData(data);
@@ -430,12 +425,13 @@ const meter = {
 
 let code = null; // the meeting's code
 let creating = false;
+let created = false;
 
 function showLocalVideo() {
   const stream = local.cam ? new MediaStream([local.cam]) : null;
   for (const video of [$("setup-video"), selfTile?.querySelector("video")]) {
     if (!video) continue;
-    if (video.srcObject?.getVideoTracks()[0] !== local.cam) video.srcObject = stream;
+    if ((video.srcObject?.getVideoTracks()[0] ?? null) !== local.cam) video.srcObject = stream;
   }
 }
 
@@ -457,23 +453,52 @@ function syncSetup() {
   $("setup-camnote").textContent = local.camOn ? "" : local.camError || "Your camera is off";
   const notes = [];
   if (local.micError) notes.push(local.micError);
-  if (local.camError && local.camOn === false && local.camError !== $("setup-camnote").textContent) notes.push(local.camError);
-  if (!supported.media) notes.push("This browser cannot send or receive video over WebTransport, so you can join and chat but not see or hear the call. Try a recent Chrome, Edge or Firefox.");
+  if (!supported.media) notes.push("This browser cannot send or receive video over WebTransport, so you can join and chat but not see or hear the call. Try a recent Chrome or Edge.");
   else if (!config.media) notes.push("Video is not set up on this server yet, so the call has chat only.");
   $("setup-note").textContent = notes.join(" ");
 }
 
+function randomGuestName() {
+  const adjectives = ["Bright", "Calm", "Curious", "Happy", "Kind", "Quick", "Sunny", "Swift"];
+  const animals = ["Fox", "Hare", "Koala", "Otter", "Owl", "Panda", "Robin", "Wren"];
+  const pick = (items) => items[Math.floor(Math.random() * items.length)];
+  const number = 100 + Math.floor(Math.random() * 900);
+  return `${pick(adjectives)} ${pick(animals)} ${number}`;
+}
+
+const guestName = randomGuestName();
+
+// Before joining, check that this network lets QUIC through to the relay,
+// and say so loudly if not: the room would work, the picture and sound not.
+let relayCheck = 0;
+async function checkNetwork() {
+  const warning = $("setup-relay");
+  if (!supported.media || !config.media || !config.relayOrigin) return (warning.hidden = true);
+  const run = ++relayCheck;
+  const retry = $("setup-relay-retry");
+  retry.disabled = true;
+  retry.textContent = "Checking…";
+  const result = await checkRelay(config.relayOrigin);
+  if (run !== relayCheck) return;
+  retry.disabled = false;
+  retry.textContent = "Check again";
+  warning.hidden = result !== "blocked";
+}
+$("setup-relay-retry").onclick = () => checkNetwork();
+window.addEventListener("online", () => {
+  if (!$("view-setup").hidden) checkNetwork();
+});
+
 async function enterSetup() {
   show("setup");
+  checkNetwork();
   $("setup-eyebrow").textContent = creating ? "New meeting" : `Meeting ${code}`;
   $("setup-title").textContent = creating ? "Get ready to start" : "Ready to join?";
   $("setup-go").textContent = creating ? "Create and join" : "Join now";
-  $("setup-name").value = store.get("name") || "";
-  if (creating && !config.create) {
-    $("setup-go").disabled = true;
-    setStatus($("setup-status"), "Creating meetings is not set up on this server.", true);
-  }
-  if (creating && config.create) loadTurnstile().catch(() => {});
+  $("setup-name").value = store.get("name") || guestName;
+  $("setup-resolution").value = resolution;
+  syncResolutionNote();
+  if (creating && config.create === "turnstile") loadTurnstile().catch(() => {});
   syncSetup();
   if (!creating) refreshWho();
   await openDevices();
@@ -551,6 +576,12 @@ $("setup-micsel").onchange = async (e) => {
 };
 
 $("setup-name").oninput = () => syncSetup();
+
+/** 1080p sends the most data, which can make the call lag on slower connections. */
+function syncResolutionNote() {
+  $("setup-resolution-note").hidden = $("setup-resolution").value !== "1080";
+}
+$("setup-resolution").onchange = () => syncResolutionNote();
 document.addEventListener("pointerdown", () => meter.resume(), { once: true });
 
 $("setup-form").onsubmit = async (e) => {
@@ -558,19 +589,27 @@ $("setup-form").onsubmit = async (e) => {
   meter.resume();
   const name = $("setup-name").value.trim();
   if (!name) return $("setup-name").focus();
+  const selected = $("setup-resolution").value;
+  resolution = selected === "auto" || Object.hasOwn(cameraResolutions, selected) ? selected : DEFAULT_RESOLUTION;
+  store.set("resolution", resolution);
   store.set("name", name);
   const go = $("setup-go");
   go.disabled = true;
   try {
+    await devicesSettled();
     if (creating) {
-      setStatus($("setup-status"), "Checking you're not a bot…");
       code = await createMeeting();
       creating = false;
-      history.replaceState(null, "", `/${code}`);
-      call.created = true;
+      created = true;
+      history.replaceState(null, "", callPath(code));
     }
     setStatus($("setup-status"), "");
-    joinCall(name);
+    if (local.camOn && local.cam) {
+      // A camera may only offer a lower resolution. Keep its current track
+      // if the browser cannot renegotiate the capture settings.
+      await local.cam.applyConstraints(cameraConstraints()).catch(() => {});
+    }
+    await joinCall(name);
   } catch (err) {
     setStatus($("setup-status"), describe(err), true);
     go.disabled = false;
@@ -578,166 +617,141 @@ $("setup-form").onsubmit = async (e) => {
 };
 
 // ---------------------------------------------------------------------
-// The call: room state over the WebSocket
+// The call, on the meet library's Room
 // ---------------------------------------------------------------------
 
+/** @type {Room | null} */
+let room = null;
 const call = {
-  ws: null,
-  joined: false,
   leaving: false,
-  created: false,
-  self: null, // { id, name, mic, cam, hand, media, joinedAt }
-  namespace: null, // the meeting's namespace
-  prefix: null, // your own namespace in it
-  relay: null,
-  peers: new Map(), // id -> Peer
-  chat: [],
-  chatIds: new Set(),
-  unread: 0,
-  failures: 0,
-  welcomed: false,
   startedAt: 0,
+  peers: new Map(), // id -> { p, tile, screenTile }
+  chatIds: new Set(),
+  chat: [],
+  unread: 0,
   pinned: null, // tile key
   panel: null, // "chat" | "people" | null
 };
+let clockTimer = 0;
 
-function joinCall(name) {
-  call.self = { id: null, name, mic: local.micOn, cam: local.camOn && !!local.cam, hand: false, media: {} };
-  call.joined = true;
+async function joinCall(name) {
+  const size = cameraResolutions[resolution];
+  const camera = size && { maxWidth: size.width, maxHeight: size.height, bitrate: size.bitrate };
+  room = new Room({ url: `/api/meet/${code}/ws`, name, camera });
+  const joiningRoom = room;
+  room.on("connectionStateChanged", (state) => {
+    syncConnectionStatus();
+    if (state === "connected") {
+      // The Room installs the welcome history synchronously after this event.
+      queueMicrotask(() => {
+        if (room === joiningRoom && !call.leaving) mergeChatHistory(joiningRoom.messages);
+      });
+    }
+  });
+  room.on("mediaStateChanged", syncConnectionStatus);
+  room.on("disconnected", (reason) => {
+    if (call.leaving) return;
+    const [title, text, rejoin] = {
+      "not-found": ["This meeting has ended", "The meeting no longer exists. Meetings are removed 30 days after anyone last used them."],
+      forbidden: ["You can't join this meeting", "The meeting's server turned you away."],
+      removed: ["You were removed", "Someone took you out of the meeting."],
+      full: ["This meeting is full", "Try again when someone leaves.", true],
+      replaced: ["You joined again somewhere else", "This meeting is open on another connection now.", true],
+      unreachable: ["Couldn't stay connected", "The connection to the meeting kept dropping. Check your network and rejoin.", true],
+    }[reason] ?? ["The meeting ended", "", true];
+    stopEverything();
+    ending(title, text, { rejoin, disconnected: true });
+  });
+  room.on("participantJoined", (p) => syncPeer(p, true));
+  room.on("participantUpdated", (p, changed) => {
+    if (changed.includes("handRaised") && p.handRaised) toast(`${p.name} raised their hand`, "hand");
+    syncPeer(p);
+  });
+  room.on("participantLeft", (p) => removePeer(p.id, true));
+  for (const event of ["trackPublished", "trackStarted", "trackUnpublished"]) room.on(event, (_track, p) => syncPeer(p));
+  room.on("localTrackPublished", () => syncLocal());
+  room.on("localTrackUnpublished", () => syncLocal());
+  room.localParticipant.on("updated", () => syncLocal());
+  room.on("message", (m) => addChat(m, true));
+  room.on("error", (e) => {
+    if (e.reason === "track" || e.reason === "device") toast(e.message);
+    else if (e.reason === "rate-limited") toast("Slow down a little: some of your messages were not sent.");
+    else console.warn("meet:", e.message);
+  });
+
+  // Hand the preview's tracks to the Room before joining, so everyone
+  // sees your camera and hears your microphone from the start.
+  const me = room.localParticipant;
+  if (local.mic) {
+    await me.setMicrophoneEnabled(true, { track: local.mic }).catch(trackError);
+    if (!local.micOn) await me.setMicrophoneEnabled(false);
+  }
+  if (local.camOn && local.cam) await me.setCameraEnabled(true, { track: local.cam }).catch(trackError);
+
   call.startedAt = Date.now();
   meter.stop();
   $("setup-video").srcObject = null;
   show("call");
   $("call-code").querySelector("span").textContent = code;
-  document.title = `${code} · Meet · Dinesh Adhithya`;
+  document.title = `${code} · ${TITLE}`;
   ensureSelfTile();
   syncLocal();
   layout();
-  connect();
-  clockTimer = setInterval(() => ($("call-clock").textContent = clock(Date.now() - call.startedAt)), 1000);
-  if (call.created) showReady();
-}
-
-let clockTimer = 0;
-let pingTimer = 0;
-
-function connect() {
-  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/meet/${code}/ws`);
-  call.ws = ws;
-  ws.onopen = () => {
-    ws.send(
-      JSON.stringify({
-        type: "hello",
-        name: call.self.name,
-        mic: call.self.mic,
-        cam: call.self.cam,
-        hand: call.self.hand,
-        resume: call.self.id ?? undefined,
-        joinedAt: call.self.joinedAt,
-        media: currentMedia(),
-      }),
-    );
-    clearInterval(pingTimer);
-    pingTimer = setInterval(() => ws.readyState === WebSocket.OPEN && ws.send("ping"), 25_000);
-  };
-  ws.onmessage = (e) => {
-    if (e.data === "pong") return;
-    let m;
-    try {
-      m = JSON.parse(e.data);
-    } catch {
-      return;
-    }
-    onMessage(m);
-  };
-  ws.onclose = async () => {
-    if (call.ws !== ws || call.leaving) return;
-    clearInterval(pingTimer);
-    call.failures++;
-    if (!call.welcomed || call.failures >= 4) {
-      // Gone, or never there? Ask before trying again.
-      const info = await fetch(`/api/meet/${code}`).then((r) => r.json()).catch(() => null);
-      if (info && !info.exists) return endCall("This meeting has ended", "The meeting no longer exists. Meetings are removed 30 days after anyone last used them.");
-    }
-    if (call.failures > 12) return endCall("Couldn't stay connected", "The connection to the meeting kept dropping. Check your network and rejoin.", true);
-    banner(call.welcomed ? "Connection lost. Reconnecting…" : "Connecting…");
-    await sleep(Math.min(500 * 2 ** call.failures, 8000));
-    if (!call.leaving && call.ws === ws) connect();
-  };
-}
-
-function send(message) {
-  if (call.ws?.readyState !== WebSocket.OPEN) return false;
-  call.ws.send(JSON.stringify(message));
-  return true;
-}
-
-function sendUpdate(patch) {
-  Object.assign(call.self, patch);
-  send({ type: "update", ...patch });
+  syncConnectionStatus();
+  clockTimer = setInterval(() => {
+    $("call-clock").textContent = clock(Date.now() - call.startedAt);
+    $("call-sound").hidden = !room?.audioBlocked;
+    for (const peer of call.peers.values()) syncPeerMediaWait(peer);
+  }, 1000);
+  if (created) showReady();
+  try {
+    await room.join();
+  } catch {
+    return; // "disconnected" has shown why.
+  }
+  // This click joined the call, so sound may start.
+  room.startAudio().catch(() => {});
+  mergeChatHistory(room.messages);
+  for (const p of room.participants.values()) syncPeer(p);
+  scrollChat(true);
   syncLocal();
 }
 
-/** Your live tracks, each with its run number, as the room lists them. */
-function currentMedia() {
-  const out = {};
-  for (const [track, entry] of Object.entries(pubs)) if (entry?.live) out[track] = entry.run;
-  return out;
-}
-
-function sendMedia() {
-  const media = currentMedia();
-  call.self.media = media;
-  send({ type: "update", media });
-}
-
-function onMessage(m) {
-  switch (m.type) {
-    case "welcome": {
-      const previous = call.self.id;
-      call.welcomed = true;
-      call.failures = 0;
-      banner(null);
-      call.self = { ...call.self, ...m.self, name: m.self.name };
-      call.namespace = m.namespace;
-      call.prefix = m.prefix;
-      call.relay = m.relay;
-      const present = new Set(m.peers.map((p) => p.id));
-      for (const id of [...call.peers.keys()]) if (!present.has(id)) removePeer(id, false);
-      for (const p of m.peers) upsertPeer(p, false);
-      setChat(m.chat);
-      renderPeople();
-      // A new id means a new namespace prefix: publish again under it.
-      if (previous && previous !== call.self.id) restartMedia();
-      else startMedia();
-      // What changed while away (a mute, say) goes up again.
-      send({ type: "update", mic: local.micOn && !!local.mic, cam: local.camOn && !!local.cam, hand: call.self.hand, media: currentMedia() });
-      break;
-    }
-    case "join":
-      upsertPeer(m.peer, true);
-      break;
-    case "update":
-      if (m.peer.id === call.self.id) return;
-      upsertPeer(m.peer, false);
-      break;
-    case "leave":
-      removePeer(m.id, true);
-      break;
-    case "chat":
-      addChat(m.message, true);
-      break;
-    case "error":
-      console.warn("meeting:", m.message);
-      break;
+function syncConnectionStatus() {
+  const signaling = room?.connectionState;
+  const media = room?.mediaState;
+  let status;
+  if (signaling === "reconnecting") {
+    status = ["recovering", "Reconnecting to the call", "Waiting for your network connection."];
+  } else if (signaling !== "connected") {
+    status = ["joining", "Joining the call", "Connecting to the meeting room."];
+  } else if (media === "failed") {
+    status = ["failed", "Others can't see or hear you",
+      "Your network isn't letting the call's video through. It may block QUIC (UDP port 443). Try mobile data or another Wi-Fi, or turn off your VPN. Still trying…"];
+  } else if (media === "reconnecting") {
+    status = ["recovering", "Restoring audio and video", "You’re still in the call."];
+  } else if (media === "connecting" || (media === "off" && room.relay && room.mediaSupported)) {
+    status = ["joining", "Connecting audio and video", "You’re in the meeting room."];
+  } else {
+    status = ["connected", "Connected", ""];
   }
+  const [state, title, detail] = status;
+  const banner = $("call-banner");
+  if (banner.dataset.state === state && $("connection-title").textContent === title) return;
+  banner.dataset.state = state;
+  banner.setAttribute("role", state === "failed" ? "alert" : "status");
+  $("connection-title").textContent = title;
+  $("connection-detail").textContent = detail;
 }
 
-function banner(text) {
-  const b = $("call-banner");
-  b.hidden = !text;
-  b.textContent = text ?? "";
+function trackError(e) {
+  toast(describe(e));
 }
+
+$("call-sound").onclick = async () => {
+  await room?.startAudio();
+  $("call-sound").hidden = !room?.audioBlocked;
+};
 
 // ---------------------------------------------------------------------
 // Tiles and layout
@@ -746,15 +760,13 @@ function banner(text) {
 let selfTile = null;
 let selfScreenTile = null;
 
-function makeTile(key, { video = false, screen = false } = {}) {
+/** Element full screen works in desktop browsers and Android; not on iPhone. */
+const canFullscreen = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+
+/** A tile; `media` is a <video> for your own, or a person's canvas from the Room. */
+function makeTile(key, media, { screen = false } = {}) {
   const tile = el("div", `tile${screen ? " screen" : ""}`);
   tile.dataset.key = key;
-  const media = video ? el("video") : el("canvas");
-  if (video) {
-    media.muted = true;
-    media.playsInline = true;
-    media.autoplay = true;
-  }
   const avatar = el("div", "avatar");
   avatar.append(el("span"));
   const label = el("div", "tile-label");
@@ -763,10 +775,15 @@ function makeTile(key, { video = false, screen = false } = {}) {
   label.append(mic, el("span", "tile-name"));
   const hand = el("div", "tile-hand");
   hand.append(icon("hand"));
-  tile.append(media, avatar, label, hand);
-  // Your own tiles sit in the corner; everyone else's can be maximised to
-  // fill the call, and taken full screen where the browser allows it.
-  if (key !== "self" && key !== "screen-self") {
+  const waiting = el("div", "tile-waiting");
+  waiting.setAttribute("role", "status");
+  waiting.hidden = true;
+  const spinner = el("span", "tile-spinner");
+  spinner.setAttribute("aria-hidden", "true");
+  waiting.append(spinner, el("span", "tile-waiting-text"));
+  tile.append(media, avatar, label, hand, waiting);
+  // Camera tiles can move between their normal position and the stage.
+  if (key !== "screen-self") {
     const actions = el("div", "tile-actions");
     const pin = el("button", "tile-pin");
     pin.type = "button";
@@ -792,8 +809,13 @@ function makeTile(key, { video = false, screen = false } = {}) {
   return tile;
 }
 
-/** Element full screen works in desktop browsers and Android; not on iPhone. */
-const canFullscreen = !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+function ownVideo() {
+  const video = el("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.autoplay = true;
+  return video;
+}
 
 function fullscreenElement() {
   return document.fullscreenElement ?? document.webkitFullscreenElement ?? null;
@@ -801,11 +823,8 @@ function fullscreenElement() {
 
 async function toggleFullscreen(tile) {
   try {
-    if (fullscreenElement() === tile) {
-      await (document.exitFullscreen ?? document.webkitExitFullscreen).call(document);
-    } else {
-      await (tile.requestFullscreen ?? tile.webkitRequestFullscreen).call(tile);
-    }
+    if (fullscreenElement() === tile) await (document.exitFullscreen ?? document.webkitExitFullscreen).call(document);
+    else await (tile.requestFullscreen ?? tile.webkitRequestFullscreen).call(tile);
   } catch (e) {
     toast(`Could not go full screen: ${describe(e)}`);
   }
@@ -818,21 +837,20 @@ function syncFullscreenButtons() {
     const on = full === tile;
     const name = tile.querySelector(".tile-name").textContent;
     b.classList.toggle("on", on);
-    b.setAttribute("aria-label", on ? `Exit full screen` : `Full screen ${name}`);
+    b.setAttribute("aria-label", on ? "Exit full screen" : `Full screen ${name}`);
     b.title = on ? "Exit full screen" : "Full screen";
   }
 }
 document.addEventListener("fullscreenchange", syncFullscreenButtons);
 document.addEventListener("webkitfullscreenchange", syncFullscreenButtons);
 
-function setTile(tile, { name, label, id, mic, hand, hasVideo, speaking = false }) {
+function setTile(tile, { name, label, id, mic, hand, hasVideo }) {
   tile.querySelector(".avatar span").textContent = initials(name);
   tile.style.setProperty("--hue", hue(id));
   tile.querySelector(".tile-name").textContent = label;
   tile.querySelector(".muted-icon").style.display = mic ? "none" : "";
   tile.classList.toggle("hand", !!hand);
   tile.classList.toggle("has-video", !!hasVideo);
-  tile.classList.toggle("speaking", speaking);
   syncPinButton(tile);
   if (tile.querySelector(".tile-full")) syncFullscreenButtons();
 }
@@ -849,7 +867,7 @@ function syncPinButton(tile) {
 
 function ensureSelfTile() {
   if (selfTile) return;
-  selfTile = makeTile("self", { video: true });
+  selfTile = makeTile("self", ownVideo());
   selfTile.classList.add("self");
   $("self-view").append(selfTile);
   showLocalVideo();
@@ -865,11 +883,11 @@ function togglePin(key) {
 function allTiles() {
   const screens = [];
   const people = [];
-  for (const p of [...call.peers.values()].sort((a, b) => (a.info.joinedAt ?? 0) - (b.info.joinedAt ?? 0))) {
-    if (p.screenTile) screens.push(p.screenTile);
-    people.push(p.tile);
+  for (const peer of [...call.peers.values()].sort((a, b) => (a.p.joinedAt ?? 0) - (b.p.joinedAt ?? 0))) {
+    if (peer.screenTile) screens.push(peer.screenTile);
+    people.push(peer.tile);
   }
-  return { screens, people: people.filter(Boolean) };
+  return { screens, people };
 }
 
 /**
@@ -881,18 +899,21 @@ function allTiles() {
 function layout() {
   if (view !== "call") return;
   const corner = $("self-view");
-  const own = [selfScreenTile, selfTile].filter(Boolean);
+  const { screens, people } = allTiles();
+  const tiles = [...screens, ...people];
+  const pinnedSelf = call.pinned === "self" ? selfTile : null;
+  let spotTile = pinnedSelf ?? tiles.find((t) => t.dataset.key === call.pinned) ?? null;
+  if (!spotTile && call.pinned) call.pinned = null;
+  spotTile ??= screens[0] ?? null;
+  if (!pinnedSelf && spotTile && tiles.length === 1 && !spotTile.classList.contains("screen")) spotTile = null;
+  const own = [selfScreenTile, selfTile].filter((t) => t && t !== spotTile);
+  // Restore the local tile before replacing the stage contents.
   own.forEach((t, i) => {
     if (corner.children[i] !== t) corner.insertBefore(t, corner.children[i] ?? null);
   });
+  corner.hidden = !own.length;
   corner.classList.toggle("sharing", !!selfScreenTile);
-  const { screens, people } = allTiles();
-  const tiles = [...screens, ...people];
-  let spotTile = tiles.find((t) => t.dataset.key === call.pinned) ?? null;
-  if (!spotTile && call.pinned) call.pinned = null;
-  spotTile ??= screens[0] ?? null;
-  if (spotTile && tiles.length === 1) spotTile = null;
-  $("stage-empty").hidden = tiles.length > 0;
+  $("stage-empty").hidden = tiles.length > 0 || !!spotTile;
   const stage = $("stage");
   const spot = $("spot");
   const grid = $("grid");
@@ -907,6 +928,7 @@ function layout() {
   });
   while (grid.children.length > rest.length) grid.lastElementChild.remove();
   grid.dataset.count = String(rest.length);
+  if (selfTile) syncPinButton(selfTile);
   for (const t of tiles) syncPinButton(t);
   sizeGrid();
 }
@@ -948,290 +970,142 @@ $("empty-copy").onclick = async () => {
 };
 
 // ---------------------------------------------------------------------
-// Other people
+// Other people: one tile each, drawn into by the Room
 // ---------------------------------------------------------------------
 
-class Peer {
-  constructor(info) {
-    this.info = info;
-    this.tile = makeTile(info.id);
-    this.canvas = this.tile.querySelector("canvas");
-    this.screenTile = null;
-    this.subs = { audio: null, video: null, screen: null };
-    this.playout = new Playout();
-    this.shown = { video: false, screen: false };
+/** Creates or refreshes a person's tiles from the Room's RemoteParticipant. */
+function syncPeer(p, isNew = false) {
+  if (!room || p.isLocal || !p.id) return;
+  let peer = call.peers.get(p.id);
+  if (!peer) {
+    peer = { p, tile: makeTile(p.id, p.videoTrack.attach()), screenTile: null };
+    call.peers.set(p.id, peer);
+    const tile = peer.tile;
+    tile.classList.add("entering");
+    setTimeout(() => tile.classList.remove("entering"), 400);
+    if (isNew) $("people-count").classList.add("bump");
   }
-}
-
-function upsertPeer(info, isNew) {
-  let p = call.peers.get(info.id);
-  const was = p?.info;
-  if (!p) {
-    p = new Peer(info);
-    call.peers.set(info.id, p);
-    p.tile.classList.add("entering");
-    setTimeout(() => p.tile.classList.remove("entering"), 400);
+  peer.p = p;
+  // A screen tile shows while they share, even before its first picture.
+  const sharing = !!p.media?.screen;
+  if (sharing && !peer.screenTile) {
+    peer.screenTile = makeTile(`screen-${p.id}`, p.screenTrack.attach(), { screen: true });
+    const tile = peer.screenTile;
+    tile.classList.add("entering");
+    setTimeout(() => tile.classList.remove("entering"), 400);
+    toast(`${p.name} is sharing their screen`);
+  } else if (!sharing && peer.screenTile) {
+    if (call.pinned === peer.screenTile.dataset.key) call.pinned = null;
+    peer.screenTile.remove();
+    peer.screenTile = null;
   }
-  p.info = info;
-  if (was && !was.hand && info.hand) toast(`${info.name} raised their hand`, "hand");
-  syncPeerMedia(p);
-  renderPeer(p);
+  renderPeer(peer);
   renderPeople();
   layout();
-  if (isNew) $("people-count").classList.add("bump");
 }
 
-function renderPeer(p) {
-  setTile(p.tile, {
-    name: p.info.name,
-    label: p.info.name,
-    id: p.info.id,
-    mic: p.info.mic,
-    hand: p.info.hand,
-    hasVideo: p.info.cam && p.shown.video && !!p.subs.video,
-  });
-  if (p.screenTile) {
-    setTile(p.screenTile, {
-      name: p.info.name,
-      label: `${p.info.name}'s screen`,
-      id: p.info.id,
-      mic: true,
-      hand: false,
-      hasVideo: p.shown.screen && !!p.subs.screen,
-    });
-    p.screenTile.classList.toggle("loading", !p.shown.screen);
+// A live track can still display its last frame after packets stop arriving.
+const tileProgress = new WeakMap();
+function showMediaWait(tile, track, expected, label) {
+  let message = "";
+  if (expected) {
+    const count = track.stats?.received;
+    const now = performance.now();
+    let sample = tileProgress.get(tile);
+    if (!sample || sample.track !== track || sample.player !== track.player || sample.count !== count) {
+      sample = { track, player: track.player, count, at: now };
+      tileProgress.set(tile, sample);
+    }
+    if (room.mediaState !== "connected" || track.state !== "live" ||
+        (label !== "screen share" && Number.isFinite(count) && (count === 0 || now - sample.at >= 5000))) {
+      message = `Waiting for ${label}…`;
+    }
+  } else {
+    tileProgress.delete(tile);
   }
+  setWaiting(tile, message);
+}
+
+function setWaiting(tile, message) {
+  const waiting = tile.querySelector(".tile-waiting");
+  if (waiting.hidden === !message && waiting.lastElementChild.textContent === message) return;
+  waiting.lastElementChild.textContent = message;
+  waiting.hidden = !message;
+}
+
+/**
+ * Why nobody can see or hear someone right now, as [kind, text], or null.
+ * Their room connection dropped (away), or they are in the room but their
+ * own connection to the relay is not up. An older client reports nothing.
+ */
+function peerProblem(p) {
+  if (p.isAway) return ["away", "Reconnecting…"];
+  if (!room?.relay) return null;
+  switch (p.mediaState) {
+    case "failed":
+      return ["failed", "Can't connect audio and video"];
+    case "unsupported":
+      return ["failed", "Their browser can't send audio or video"];
+    case "off":
+    case "connecting":
+      return ["connecting", "Connecting audio and video…"];
+    case "reconnecting":
+      return ["connecting", "Reconnecting audio and video…"];
+    default:
+      return null;
+  }
+}
+
+function syncPeerMediaWait({ p, tile, screenTile }) {
+  const problem = peerProblem(p);
+  for (const t of [tile, screenTile]) {
+    if (!t) continue;
+    if (problem) t.dataset.peer = problem[0];
+    else delete t.dataset.peer;
+  }
+  if (problem) {
+    tileProgress.delete(tile);
+    setWaiting(tile, problem[1]);
+    if (screenTile) setWaiting(screenTile, problem[1]);
+    return;
+  }
+  const canReceive = !!(room?.mediaSupported && room.relay);
+  const camera = p.isCameraEnabled;
+  showMediaWait(tile, camera ? p.videoTrack : p.audioTrack,
+    canReceive && (camera || p.isMicrophoneEnabled), camera ? "video" : "audio");
+  if (screenTile) showMediaWait(screenTile, p.screenTrack, canReceive, "screen share");
+}
+
+function renderPeer({ p, tile, screenTile }) {
+  setTile(tile, {
+    name: p.name,
+    label: p.name,
+    id: p.id,
+    mic: p.isMicrophoneEnabled,
+    hand: p.handRaised,
+    hasVideo: p.isCameraEnabled && p.videoTrack.state === "live",
+  });
+  if (screenTile) {
+    setTile(screenTile, { name: p.name, label: `${p.name}'s screen`, id: p.id, mic: true, hand: false, hasVideo: p.screenTrack.state === "live" });
+  }
+  syncPeerMediaWait({ p, tile, screenTile });
 }
 
 function removePeer(id, animate) {
-  const p = call.peers.get(id);
-  if (!p) return;
+  const peer = call.peers.get(id);
+  if (!peer) return;
   call.peers.delete(id);
-  for (const track of TRACKS) stopSub(p, track);
+  if (call.pinned === id || call.pinned === `screen-${id}`) call.pinned = null;
   const remove = () => {
-    p.tile.remove();
-    p.screenTile?.remove();
+    peer.tile.remove();
+    peer.screenTile?.remove();
     layout();
   };
   if (animate) {
-    p.tile.classList.add("leaving");
+    peer.tile.classList.add("leaving");
     setTimeout(remove, 220);
   } else remove();
   renderPeople();
-}
-
-// ---------------------------------------------------------------------
-// Media over MoQ
-// ---------------------------------------------------------------------
-
-const moq = { session: null, starting: null, announced: null, lastRun: 0, note: "" };
-/** Your published tracks by name: { run, pub, live }. */
-const pubs = { audio: null, video: null, screen: null };
-const TRACK_LABEL = { audio: "microphone", video: "camera", screen: "screen" };
-
-function mediaNote(text) {
-  moq.note = text;
-  banner(text || null);
-}
-
-/** A run number for a track: the clock time, and always above the last. */
-function newRun() {
-  moq.lastRun = Math.max(Date.now(), moq.lastRun + 1);
-  return moq.lastRun;
-}
-
-async function startMedia() {
-  if (!supported.media) return mediaNote("");
-  if (!call.relay || !call.prefix) return;
-  if (moq.session || moq.starting || call.leaving) return;
-  moq.starting = (async () => {
-    const session = await MoqSession.connect(call.relay, { implementation: "dineshadhi-meet/0.1" });
-    if (call.leaving) return session.close(0, "left");
-    // Your namespace inside the meeting's, held for the whole session.
-    moq.announced = await session.publishNamespace(call.prefix);
-    moq.session = session;
-    session.closed.then((reason) => mediaLost(session, reason));
-    const jobs = [];
-    if (local.mic) jobs.push(publishSafely("audio", local.mic));
-    if (local.camOn && local.cam) jobs.push(publishSafely("video", local.cam));
-    if (local.screen) jobs.push(publishSafely("screen", local.screen));
-    for (const p of call.peers.values()) syncPeerMedia(p);
-    await Promise.all(jobs);
-    if (moq.note) mediaNote("");
-  })();
-  try {
-    await moq.starting;
-  } catch (e) {
-    console.warn("media", e);
-    moq.session?.close(0, "retry");
-    moq.session = null;
-    mediaNote(`Video could not connect (${describe(e)}). Trying again…`);
-    moq.starting = null;
-    await sleep(4000);
-    return startMedia();
-  } finally {
-    moq.starting = null;
-  }
-}
-
-function dropMedia() {
-  moq.session = null;
-  moq.announced = null;
-  for (const track of TRACKS) pubs[track] = null;
-  for (const p of call.peers.values()) for (const track of TRACKS) stopSub(p, track);
-}
-
-function mediaLost(session, reason) {
-  if (moq.session !== session || call.leaving) return;
-  console.warn("media session closed:", reason);
-  dropMedia();
-  sendMedia();
-  mediaNote("Video connection lost. Reconnecting…");
-  setTimeout(() => startMedia(), 1500);
-}
-
-/** After the room gave you a new namespace: announce it and publish again. */
-async function restartMedia() {
-  const session = moq.session;
-  dropMedia();
-  session?.close(0, "restart");
-  await startMedia();
-}
-
-async function publish(track, source) {
-  const session = moq.session;
-  if (!session || !source) return;
-  // The same track name again: ending the old run frees the name at once.
-  const old = pubs[track];
-  pubs[track] = null;
-  if (old) retire(old);
-  const run = newRun();
-  const options = { track, firstGroup: run };
-  const pub =
-    track === "audio"
-      ? new AudioPublisher(session, call.prefix, options)
-      : new VideoPublisher(session, call.prefix, { ...(track === "screen" ? SCREEN : CAM), ...options });
-  const entry = { run, pub, live: false };
-  pubs[track] = entry;
-  pub.onerror = (e) => {
-    if (pubs[track] !== entry) return;
-    toast(`Your ${TRACK_LABEL[track]} stopped sending: ${describe(e)}`);
-    unpublish(track);
-  };
-  try {
-    await pub.start(source);
-  } catch (e) {
-    if (pubs[track] === entry) pubs[track] = null;
-    pub.stop().catch(() => {});
-    throw e;
-  }
-  if (pubs[track] !== entry) return; // switched off or replaced while starting
-  entry.live = true;
-  sendMedia();
-}
-
-async function publishSafely(track, source) {
-  try {
-    await publish(track, source);
-  } catch (e) {
-    console.warn(`publish ${track}`, e);
-    toast(`Could not send your ${TRACK_LABEL[track]}: ${describe(e)}`);
-  }
-}
-
-function retire(entry) {
-  return entry.pub.stop().catch(() => {});
-}
-
-function unpublish(track) {
-  const entry = pubs[track];
-  pubs[track] = null;
-  if (entry?.live) sendMedia();
-  if (entry) retire(entry);
-}
-
-/** A person's namespace in the meeting. */
-function peerNamespace(p) {
-  return `${call.namespace}/${p.info.id}`;
-}
-
-/** Subscribes to the tracks a person publishes now, and drops the ones they stopped. */
-function syncPeerMedia(p) {
-  // A screen tile shows while they share, even before its first picture.
-  const sharing = !!p.info.media?.screen;
-  if (sharing && !p.screenTile) {
-    p.screenTile = makeTile(`screen-${p.info.id}`, { screen: true });
-    p.screenTile.classList.add("entering");
-    setTimeout(() => p.screenTile?.classList.remove("entering"), 400);
-    toast(`${p.info.name} is sharing their screen`);
-  } else if (!sharing && p.screenTile) {
-    if (call.pinned === p.screenTile.dataset.key) call.pinned = null;
-    p.screenTile.remove();
-    p.screenTile = null;
-  }
-  for (const track of TRACKS) {
-    const want = moq.session ? (p.info.media?.[track] ?? null) : null;
-    const have = p.subs[track];
-    if ((have?.run ?? null) === want) continue;
-    if (have) stopSub(p, track);
-    if (want) startSub(p, track, want);
-  }
-}
-
-async function startSub(p, track, run) {
-  const entry = { run, player: null, stopped: false };
-  p.subs[track] = entry;
-  const session = moq.session;
-  const ns = peerNamespace(p);
-  for (let attempt = 0; ; attempt++) {
-    if (entry.stopped || moq.session !== session || p.subs[track] !== entry) return;
-    let player;
-    try {
-      if (track === "audio") {
-        player = new AudioPlayer({ playout: p.playout });
-      } else {
-        const canvas = track === "video" ? p.canvas : p.screenTile?.querySelector("canvas");
-        if (!canvas) return;
-        player = new VideoPlayer(canvas, { playout: track === "video" ? p.playout : null });
-        player.onframe = () => {
-          if (p.shown[track] || p.subs[track] !== entry) return;
-          p.shown[track] = true;
-          renderPeer(p);
-        };
-      }
-      const sub = await player.play(session, ns, track);
-      if (entry.stopped || p.subs[track] !== entry) {
-        player.stop().catch(() => {});
-        return;
-      }
-      entry.player = player;
-      sub.done.then(() => {
-        player.stop().catch(() => {});
-        if (p.subs[track] !== entry) return;
-        entry.player = null;
-        p.shown[track] = false;
-        renderPeer(p);
-      });
-      return;
-    } catch (e) {
-      player?.stop().catch(() => {});
-      // The relay may not have the track yet: try again for a while.
-      if (attempt >= 14) return console.warn(`subscribe ${ns} ${track}`, e);
-      await sleep(Math.min(250 * 2 ** attempt, 3000));
-    }
-  }
-}
-
-function stopSub(p, track) {
-  const entry = p.subs[track];
-  p.subs[track] = null;
-  if (!entry) return;
-  entry.stopped = true;
-  entry.player?.stop().catch(() => {});
-  if (track !== "audio") {
-    p.shown[track] = false;
-    if (call.peers.has(p.info.id)) renderPeer(p);
-  }
 }
 
 // ---------------------------------------------------------------------
@@ -1239,6 +1113,7 @@ function stopSub(p, track) {
 // ---------------------------------------------------------------------
 
 function syncLocal() {
+  const me = room?.localParticipant;
   const micOn = local.micOn && !!local.mic;
   const camOn = local.camOn && !!local.cam;
   const mic = $("ctl-mic");
@@ -1252,24 +1127,23 @@ function syncLocal() {
   setIcon(cam, camOn ? "cam" : "cam-off");
   cam.querySelector("span").textContent = camOn ? "Stop video" : "Start video";
   const screen = $("ctl-screen");
-  screen.hidden = !supported.screen || !supported.media;
+  screen.hidden = !has("screen") || !supported.screen || !supported.media || !room?.relay;
   screen.setAttribute("aria-pressed", String(!!local.screen));
   screen.classList.toggle("active", !!local.screen);
   screen.querySelector("span").textContent = local.screen ? "Stop sharing" : "Share";
   const hand = $("ctl-hand");
-  hand.setAttribute("aria-pressed", String(!!call.self?.hand));
-  hand.classList.toggle("active", !!call.self?.hand);
-  hand.querySelector("span").textContent = call.self?.hand ? "Lower" : "Raise";
-  if (selfTile) {
-    setTile(selfTile, { name: call.self?.name ?? "You", label: "You", id: call.self?.id ?? "self", mic: micOn, hand: call.self?.hand, hasVideo: camOn });
-  }
-  if (selfScreenTile) {
-    setTile(selfScreenTile, { name: call.self?.name ?? "You", label: "Your screen", id: call.self?.id ?? "self", mic: true, hand: false, hasVideo: true });
-  }
+  hand.setAttribute("aria-pressed", String(!!me?.handRaised));
+  hand.classList.toggle("active", !!me?.handRaised);
+  hand.querySelector("span").textContent = me?.handRaised ? "Lower" : "Raise";
+  const name = me?.name || $("setup-name").value.trim() || "You";
+  const id = me?.id ?? "self";
+  if (selfTile) setTile(selfTile, { name, label: "You", id, mic: micOn, hand: me?.handRaised, hasVideo: camOn });
+  if (selfScreenTile) setTile(selfScreenTile, { name, label: "Your screen", id, mic: true, hand: false, hasVideo: true });
   renderPeople();
 }
 
 async function toggleMic() {
+  const me = room.localParticipant;
   if (!local.mic) {
     local.micOn = true;
     await openDevices();
@@ -1277,25 +1151,28 @@ async function toggleMic() {
       toast(local.micError || "The microphone could not be opened.");
       return syncLocal();
     }
-    await publishSafely("audio", local.mic);
+    await me.setMicrophoneEnabled(true, { track: local.mic }).catch(trackError);
   } else {
     local.micOn = !local.micOn;
-    local.mic.enabled = local.micOn;
+    await me.setMicrophoneEnabled(local.micOn);
   }
   store.set("mic", local.micOn ? "on" : "off");
-  sendUpdate({ mic: local.micOn && !!local.mic });
+  syncLocal();
 }
 
 async function toggleCam() {
   const button = $("ctl-cam");
+  const me = room.localParticipant;
   button.disabled = true;
   try {
     if (local.camOn && local.cam) {
+      // Ending the track turns the camera light off; turning it back on
+      // publishes a new run of "video".
       local.camOn = false;
-      sendUpdate({ cam: false });
-      unpublish("video");
-      local.cam.stop();
+      const cam = local.cam;
       local.cam = null;
+      await me.setCameraEnabled(false);
+      cam.stop();
       showLocalVideo();
     } else {
       local.camOn = true;
@@ -1307,8 +1184,7 @@ async function toggleCam() {
         return syncLocal();
       }
       showLocalVideo();
-      sendUpdate({ cam: true });
-      await publishSafely("video", local.cam);
+      await me.setCameraEnabled(true, { track: local.cam }).catch(trackError);
     }
     store.set("cam", local.camOn ? "on" : "off");
     syncLocal();
@@ -1319,31 +1195,30 @@ async function toggleCam() {
 
 async function toggleScreen() {
   if (local.screen) return stopScreen();
-  let stream;
+  let track;
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 30 } }, audio: false });
+    track = await openScreen();
   } catch (e) {
     if (e?.name !== "NotAllowedError") toast(`Could not share your screen: ${describe(e)}`);
     return;
   }
-  const [track] = stream.getVideoTracks();
-  track.contentHint = "detail";
   local.screen = track;
-  track.onended = () => stopScreen();
-  selfScreenTile = makeTile("screen-self", { video: true, screen: true });
+  track.addEventListener("ended", () => stopScreen());
+  const video = ownVideo();
+  video.srcObject = new MediaStream([track]);
+  selfScreenTile = makeTile("screen-self", video, { screen: true });
   selfScreenTile.classList.add("self-screen");
-  selfScreenTile.querySelector("video").srcObject = stream;
   syncLocal();
   layout();
-  await publishSafely("screen", track);
+  await room.localParticipant.setScreenShareEnabled(true, { track }).catch(trackError);
 }
 
-function stopScreen() {
+async function stopScreen() {
   if (!local.screen) return;
-  local.screen.onended = null;
-  local.screen.stop();
+  const track = local.screen;
   local.screen = null;
-  unpublish("screen");
+  await room?.localParticipant.setScreenShareEnabled(false);
+  track.stop();
   if (call.pinned === "screen-self") call.pinned = null;
   selfScreenTile?.remove();
   selfScreenTile = null;
@@ -1352,7 +1227,8 @@ function stopScreen() {
 }
 
 function toggleHand() {
-  sendUpdate({ hand: !call.self.hand });
+  room.localParticipant.setHandRaised(!room.localParticipant.handRaised);
+  syncLocal();
 }
 
 $("ctl-mic").onclick = () => toggleMic();
@@ -1397,13 +1273,16 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+/** A call's address. Older /<code> and moqqy-meet's /r/<code> links redirect here. */
+const callPath = (c) => `/join/${c}`;
+const meetingLink = () => `${location.origin}${callPath(code)}`;
+
 async function copyLink() {
-  const link = `${location.origin}/${code}`;
   try {
-    await navigator.clipboard.writeText(link);
+    await navigator.clipboard.writeText(meetingLink());
     toast("Meeting link copied");
   } catch {
-    toast(link);
+    toast(meetingLink());
   }
 }
 
@@ -1412,7 +1291,7 @@ $("people-copy").onclick = copyLink;
 
 function showReady() {
   const card = $("ready");
-  $("ready-link").textContent = `${location.host}/${code}`;
+  $("ready-link").textContent = `${location.host}${callPath(code)}`;
   card.hidden = false;
   $("ready-copy").onclick = async () => {
     await copyLink();
@@ -1424,32 +1303,21 @@ function showReady() {
 
 function stopEverything() {
   clearInterval(clockTimer);
-  clearInterval(pingTimer);
-  for (const track of Object.keys(pubs)) if (pubs[track]) retire(pubs[track]);
-  const session = moq.session;
-  dropMedia();
-  session?.close(0, "left");
   for (const t of [local.cam, local.mic, local.screen]) t?.stop();
   local.cam = local.mic = local.screen = null;
+  $("ready").hidden = true;
 }
 
 function leave() {
   call.leaving = true;
-  call.ws?.close(1000, "left");
+  room?.leave();
   stopEverything();
   ending("You left the meeting", `Meeting ${code}. Rejoin, or share the link so others can still use it.`, { rejoin: true });
 }
 
-function endCall(title, text, rejoin = false) {
-  call.leaving = true;
-  call.ws?.close(1000, "ended");
-  stopEverything();
-  ending(title, text, { rejoin });
-}
-
 $("end-rejoin").onclick = () => location.reload();
 addEventListener("pagehide", () => {
-  if (call.joined && !call.leaving) call.ws?.close(1000, "page closed");
+  if (room && !call.leaving) room.leave();
 });
 
 // ---------------------------------------------------------------------
@@ -1457,6 +1325,7 @@ addEventListener("pagehide", () => {
 // ---------------------------------------------------------------------
 
 function openPanel(which) {
+  if (which === "chat" && !has("chat")) which = "people";
   if (call.panel === which) which = null;
   call.panel = which;
   $("panel").hidden = !which;
@@ -1513,25 +1382,24 @@ function linkify(text) {
   return out;
 }
 
+function chatTime(at) {
+  const time = el("time", "", new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
+  time.dateTime = new Date(at).toISOString();
+  return time;
+}
+
 function chatItem(m, previous) {
+  const you = m.from === room?.localParticipant.id;
   if (m.kind === "join" || m.kind === "leave") {
     const li = el("li", `msg system ${m.kind}`);
-    const you = m.from === call.self?.id;
-    li.append(el("span", "", `${you ? "You" : m.name} ${m.kind === "join" ? "joined" : "left"}`));
-    const time = el("time", "", new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
-    time.dateTime = new Date(m.at).toISOString();
-    li.append(time);
+    li.append(el("span", "", `${you ? "You" : m.name} ${m.kind === "join" ? "joined" : "left"}`), chatTime(m.at));
     return li;
   }
-  const mine = m.from === call.self?.id;
-  const li = el("li", `msg${mine ? " mine" : ""}`);
-  const grouped = previous && (previous.kind ?? "text") === "text" && previous.from === m.from && m.at - previous.at < 120_000;
+  const li = el("li", `msg${you ? " mine" : ""}`);
+  const grouped = previous && previous.kind === "text" && previous.from === m.from && m.at - previous.at < 120_000;
   if (!grouped) {
     const head = el("div", "msg-head");
-    head.append(el("b", "", mine ? "You" : m.name));
-    const time = el("time", "", new Date(m.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }));
-    time.dateTime = new Date(m.at).toISOString();
-    head.append(time);
+    head.append(el("b", "", you ? "You" : m.name), chatTime(m.at));
     li.append(head);
   } else li.classList.add("grouped");
   const body = el("p", "msg-text");
@@ -1540,28 +1408,39 @@ function chatItem(m, previous) {
   return li;
 }
 
-function setChat(messages) {
-  call.chat = [];
-  call.chatIds = new Set();
-  $("chat-list").replaceChildren();
-  for (const m of messages) addChat(m, false);
-  scrollChat(true);
+function mergeChatHistory(history) {
+  const missing = history.filter(message => !call.chatIds.has(message.id));
+  if (!missing.length) return;
+
+  // A live message may already be visible after a line missed offline.
+  // Rebuild the groups in server order without replaying chat notifications.
+  for (const message of missing) {
+    call.chatIds.add(message.id);
+    call.chat.push(message);
+  }
+  call.chat.sort((a, b) => a.id - b.id);
+  const list = $("chat-list");
+  const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+  const items = call.chat.map((message, index) => chatItem(message, call.chat[index - 1]));
+  list.replaceChildren(...items);
+  $("chat-empty").hidden = true;
+  if (nearBottom) scrollChat(true);
 }
 
 function addChat(m, live) {
+  // After a reconnect the room sends recent chat again; show each line once.
   if (call.chatIds.has(m.id)) return;
   call.chatIds.add(m.id);
   const list = $("chat-list");
   const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+  const mine = m.from === room?.localParticipant.id;
   list.append(chatItem(m, call.chat[call.chat.length - 1]));
   call.chat.push(m);
   $("chat-empty").hidden = call.chat.length > 0;
-  if (nearBottom || m.from === call.self?.id) scrollChat();
-  if (live && m.from !== call.self?.id && (m.kind === "join" || m.kind === "leave")) {
-    toast(`${m.name} ${m.kind === "join" ? "joined" : "left"}`);
-    return;
-  }
-  if (live && m.from !== call.self?.id && call.panel !== "chat") {
+  if (nearBottom || mine) scrollChat();
+  if (!live || mine) return;
+  if (m.kind === "join" || m.kind === "leave") return toast(`${m.name} ${m.kind === "join" ? "joined" : "left"}`);
+  if (has("chat") && call.panel !== "chat") {
     call.unread++;
     renderUnread();
     toast(`${m.name}: ${m.text.length > 90 ? `${m.text.slice(0, 90)}…` : m.text}`, "chat", () => openPanel("chat"));
@@ -1589,7 +1468,7 @@ $("chat-form").onsubmit = (e) => {
   e.preventDefault();
   const text = input.value.trim();
   if (!text) return;
-  if (!send({ type: "chat", text })) return toast("Not connected. Your message was not sent.");
+  if (!room?.sendMessage(text)) return toast("Not connected. Your message was not sent.");
   input.value = "";
   growInput();
 };
@@ -1597,24 +1476,35 @@ $("chat-form").onsubmit = (e) => {
 function renderPeople() {
   const list = $("people-list");
   const people = [];
-  if (call.self) people.push({ ...call.self, mic: local.micOn && !!local.mic, cam: local.camOn && !!local.cam, you: true });
-  for (const p of call.peers.values()) people.push(p.info);
-  $("people-count").textContent = String(people.length);
+  const me = room?.localParticipant;
+  if (me) people.push({ id: me.id ?? "self", name: me.name, hand: me.handRaised, screen: !!local.screen, mic: local.micOn && !!local.mic, cam: local.camOn && !!local.cam, you: true });
+  for (const { p } of call.peers.values()) {
+    people.push({ id: p.id, name: p.name, hand: p.handRaised, screen: !!p.media?.screen, mic: p.isMicrophoneEnabled, cam: p.isCameraEnabled, problem: peerProblem(p) });
+  }
+  $("people-count").textContent = String(people.length || 1);
   list.replaceChildren(
     ...people.map((p) => {
       const li = el("li", "person");
       const avatar = el("div", "avatar sm");
-      avatar.style.setProperty("--hue", hue(p.id ?? "self"));
+      avatar.style.setProperty("--hue", hue(p.id));
       avatar.append(el("span", "", initials(p.name)));
       const name = el("span", "person-name", p.name);
       if (p.you) name.append(el("small", "", " (you)"));
+      if (p.problem) name.append(el("span", `person-note ${p.problem[0]}`, p.problem[1]));
       const state = el("span", "person-state");
-      if (p.hand) state.append(Object.assign(icon("hand"), { classList: "hand" }));
-      if (p.media?.screen) state.append(icon("screen"));
-      state.append(icon(p.cam ? "cam" : "cam-off"), icon(p.mic ? "mic" : "mic-off"));
-      for (const s of state.querySelectorAll("svg")) {
-        const use = s.querySelector("use").getAttribute("href");
-        if (use.endsWith("-off")) s.classList.add("off");
+      if (p.hand) {
+        const svg = icon("hand");
+        svg.classList.add("hand");
+        state.append(svg);
+      }
+      if (p.screen) state.append(icon("screen"));
+      for (const [on, kind] of [
+        [p.cam, "cam"],
+        [p.mic, "mic"],
+      ]) {
+        const svg = icon(on ? kind : `${kind}-off`);
+        if (!on) svg.classList.add("off");
+        state.append(svg);
       }
       li.append(avatar, name, state);
       return li;
@@ -1646,47 +1536,58 @@ function toast(text, kind = "", onclick = null) {
 }
 
 // ---------------------------------------------------------------------
-// State, for debugging and browser tests
+// State, for the browser end-to-end test (e2e/meet.mjs)
 // ---------------------------------------------------------------------
 
-window.meet = {
-  state: () => ({
-    view,
-    code,
-    config,
-    supported,
-    connected: call.ws?.readyState === WebSocket.OPEN && call.welcomed,
-    self: call.self ? { ...call.self } : null,
-    media: !!moq.session,
-    mediaNote: moq.note,
-    namespace: call.prefix,
-    sending: Object.fromEntries(
-      Object.entries(pubs)
-        .filter(([, e]) => e?.live)
-        .map(([track, e]) => [track, { run: e.run, ...e.pub.stats }]),
-    ),
-    peers: [...call.peers.values()].map((p) => ({
-      ...p.info,
-      video: p.subs.video?.player ? { ...p.subs.video.player.stats } : null,
-      audio: p.subs.audio?.player ? { ...p.subs.audio.player.stats, state: p.subs.audio.player.state } : null,
-      screen: p.subs.screen?.player ? { ...p.subs.screen.player.stats } : null,
-      shown: { ...p.shown },
-    })),
-    chat: call.chat.map((m) => ({ kind: m.kind ?? "text", name: m.name, text: m.text, from: m.from })),
-    layout: {
-      presenting: $("stage").classList.contains("presenting"),
-      tiles: document.querySelectorAll("#view-call .tile").length,
-      main: [...document.querySelectorAll("#spot .tile, #grid .tile")].map((t) => t.dataset.key),
-      corner: [...document.querySelectorAll("#self-view .tile")].map((t) => t.dataset.key),
-      empty: !$("stage-empty").hidden,
-      tileWidth: $("grid").style.getPropertyValue("--tile-w"),
-      tileHeight: $("grid").style.getPropertyValue("--tile-h"),
-      stage: { w: $("grid").clientWidth, h: $("grid").clientHeight },
-      window: { w: innerWidth, h: innerHeight },
-    },
-    setupStatus: $("setup-status").textContent,
-    endTitle: $("end-title").textContent,
-  }),
+window.meetApp = {
+  state() {
+    const r = room;
+    const me = r?.localParticipant;
+    return {
+      view,
+      code,
+      connected: r?.connectionState === "connected",
+      mediaState: r?.mediaState ?? null,
+      relay: !!r?.relay,
+      namespace: r?.prefix ?? null,
+      self: me
+        ? {
+            id: me.id,
+            name: me.name,
+            mic: me.isMicrophoneEnabled,
+            cam: me.isCameraEnabled,
+            hand: me.handRaised,
+            media: me.media,
+            sending: [...me.tracks.values()].filter((t) => t.published).map((t) => t.kind),
+          }
+        : null,
+      peers: r
+        ? [...r.participants.values()].map((p) => ({
+            id: p.id,
+            name: p.name,
+            mic: p.isMicrophoneEnabled,
+            cam: p.isCameraEnabled,
+            hand: p.handRaised,
+            video: p.videoTrack.state === "off" ? null : { state: p.videoTrack.state, frames: p.videoTrack.stats?.frames ?? 0 },
+            audio: p.audioTrack.state === "off" ? null : { state: p.audioTrack.state, played: p.audioTrack.stats?.played ?? 0 },
+          }))
+        : [],
+      chat: call.chat.map((m) => ({ kind: m.kind, name: m.name, text: m.text })),
+      tiles: [...document.querySelectorAll("#view-call .tile:not(.leaving)")].map((t) => t.dataset.key),
+      layout: {
+        presenting: $("stage").classList.contains("presenting"),
+        main: [...document.querySelectorAll("#spot .tile, #grid .tile")].map((t) => t.dataset.key),
+        corner: [...document.querySelectorAll("#self-view .tile")].map((t) => t.dataset.key),
+        empty: !$("stage-empty").hidden,
+        tileWidth: $("grid").style.getPropertyValue("--tile-w"),
+        tileHeight: $("grid").style.getPropertyValue("--tile-h"),
+        stage: { w: $("grid").clientWidth, h: $("grid").clientHeight },
+        window: { w: innerWidth, h: innerHeight },
+      },
+      banner: $("call-banner").dataset.state ?? null,
+      config,
+    };
+  },
 };
 
 // ---------------------------------------------------------------------
@@ -1706,41 +1607,35 @@ $("home-join").onsubmit = (e) => {
     setStatus($("home-status"), "That doesn't look like a meeting code. Codes are nine letters, like kfr-tmb-wad.", true);
     return $("home-code").focus();
   }
-  location.assign(`/${typed}`);
+  location.assign(callPath(typed));
 };
 
 $("home-code").oninput = () => setStatus($("home-status"), "");
 
 async function init() {
   await loadConfig();
-  const path = location.pathname.replace(/\/+$/, "");
-  const fromPath = path && path !== "/meet" ? parseCode(path.slice(1)) : null;
-  if (!fromPath) {
+  const match = location.pathname.match(/^\/(?:join|r)\/([^/]+)\/?$/);
+  if (!match) {
     show("home");
-    if (!config.rooms) {
+    if (config.create === "closed") {
       $("home-new").disabled = true;
-      setStatus($("home-status"), "Meetings are not available on this server.", true);
-    } else if (!config.create) {
-      $("home-new").disabled = true;
-      setStatus($("home-status"), "Creating meetings is not set up on this server yet. You can still join one with its code.");
+      setStatus($("home-status"), "Starting meetings is turned off here. You can still join one with its code.");
     }
     return;
   }
-  code = fromPath;
-  if (location.pathname !== `/${code}`) history.replaceState(null, "", `/${code}`);
+  code = parseCode(match[1]);
+  if (!code) return ending("Meeting not found", "That link does not name a meeting. Check the code, or start a new meeting.");
+  if (location.pathname !== callPath(code)) history.replaceState(null, "", callPath(code));
   let info = null;
   try {
-    const r = await fetch(`/api/meet/${code}`);
-    info = await r.json();
+    info = await (await fetch(`/api/meet/${code}`)).json();
   } catch {
     // Handled below.
   }
   if (!info?.exists) {
     return ending(
       info ? "Meeting not found" : "Meetings are not available",
-      info
-        ? `There is no meeting ${code}. Check the code, or start a new meeting.`
-        : "This server could not be reached. Check your connection and try again.",
+      info ? `There is no meeting ${code}. Check the code, or start a new meeting.` : "This server could not be reached. Check your connection and try again.",
     );
   }
   enterSetup();

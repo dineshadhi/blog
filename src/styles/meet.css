@@ -2,7 +2,8 @@
  * panels, in the site's own look. Builds on global.css (tokens, header,
  * footer, .page-intro, .lead, .interests, .writing-list).
  *
- * The layout and class names follow Moqqy Meet (moqqy.com/meet), restyled.
+ * The layout and class names follow moqqy-meet (github.com/dineshadhi/moqqy-meet),
+ * restyled.
  */
 
 body.meet {
@@ -140,6 +141,22 @@ body.meet {
 .setup-side .button.big { width: 100%; margin-top: 4px; }
 .setup-note { margin: 10px 0 0; font-size: 13px; color: var(--muted); }
 .setup-note:empty { display: none; }
+.field-note { font-size: 12px; line-height: 1.5; color: var(--amber); }
+.field-note[hidden] { display: none; }
+
+/* The relay check before joining failed: hard to miss on purpose. */
+.relay-warning {
+  position: relative; margin: 0 0 22px; padding: 14px 16px 14px 46px; border-radius: 6px;
+  color: var(--foreground); background: #2a1c1b; border: 1px solid var(--danger);
+}
+.relay-warning::before {
+  content: "!"; position: absolute; left: 14px; top: 14px; display: grid; place-items: center;
+  width: 20px; height: 20px; border-radius: 50%; font: 700 12px var(--mono); color: #fff; background: var(--danger);
+}
+.relay-warning[hidden] { display: none; }
+.relay-warning strong { display: block; margin-bottom: 6px; font-size: 15px; font-weight: 600; }
+.relay-warning p { margin: 0 0 8px; font-size: 13px; line-height: 1.6; color: var(--text); }
+.relay-warning .button { margin-top: 2px; }
 
 /* ------------------------------------------------------------------ */
 /* Avatars                                                             */
@@ -178,9 +195,32 @@ body.in-call :is(.site-header, .site-footer, .skip) { display: none; }
 .code-pill::before { content: ">_"; color: var(--accent); font-size: 10px; }
 .code-pill:hover { border-color: var(--line-strong); }
 .code-pill svg { width: 14px; height: 14px; color: var(--muted); }
-.call-banner { margin: 0 auto; padding: 4px 12px; border-radius: 5px; font-size: 13px; color: #1b1708; background: var(--amber); }
 .call-clock { margin-left: auto; font: 12px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
-.call-banner:not([hidden]) + .call-clock { margin-left: 0; }
+.call-top #call-sound { height: 32px; }
+
+/* How the call's connection stands: a small line once connected, a panel
+ * while joining or reconnecting, and red when nobody can see or hear you. */
+.call-banner {
+  --status: #8fb3d9;
+  display: flex; align-items: center; gap: 11px; margin: 6px 16px; padding: 9px 13px; border-radius: 6px;
+  font-size: 13px; line-height: 1.5; color: var(--foreground);
+  background: color-mix(in srgb, var(--status) 9%, var(--raise));
+  border: 1px solid color-mix(in srgb, var(--status) 35%, transparent);
+}
+.call-banner[data-state="recovering"] { --status: var(--amber); }
+.call-banner[data-state="failed"] { --status: var(--danger); padding: 12px 15px; background: #2a1c1b; border-color: var(--danger); }
+.call-banner[data-state="failed"] #connection-title { font-size: 14px; }
+.call-banner[data-state="failed"] #connection-detail { color: var(--text); }
+.call-banner[data-state="connected"] {
+  --status: var(--accent);
+  align-self: flex-start; padding: 3px 10px; font: 11px var(--mono); color: var(--muted);
+}
+.connection-indicator { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--status); }
+.call-banner:not([data-state="connected"]) .connection-indicator { animation: connection-pulse 1.5s ease-in-out infinite alternate; }
+@keyframes connection-pulse { to { opacity: 0.4; } }
+#connection-title { display: block; font-weight: 500; }
+.call-banner[data-state="connected"] #connection-title { font-weight: 400; }
+#connection-detail:not(:empty) { display: block; font-size: 12px; color: var(--muted); }
 
 .call-stage { position: relative; flex: 1; min-height: 0; display: flex; padding: 8px 16px; gap: 10px; }
 .grid {
@@ -254,6 +294,25 @@ body.in-call :is(.site-header, .site-footer, .skip) { display: none; }
   content: "Waiting for the screen…"; position: absolute; inset: 0; display: grid; place-items: center;
   font-size: 13px; color: var(--muted);
 }
+
+/* Waiting for someone's picture or sound, or why it is not coming. */
+.tile-waiting {
+  position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center; gap: 9px;
+  padding: 8px; font-size: 13px; text-align: center; color: var(--foreground);
+  background: rgb(12 13 14 / 0.78); pointer-events: none;
+}
+.tile-waiting[hidden] { display: none; }
+.tile-spinner {
+  flex: none; width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid rgb(255 255 255 / 0.25); border-top-color: var(--accent);
+  animation: tile-spin 0.8s linear infinite;
+}
+@keyframes tile-spin { to { transform: rotate(360deg); } }
+/* Someone others cannot see or hear right now. */
+.tile[data-key][data-peer="away"], .tile[data-key][data-peer="connecting"] { box-shadow: 0 0 0 2px var(--amber); }
+.tile[data-key][data-peer="failed"] { box-shadow: 0 0 0 2px var(--danger); }
+.tile[data-peer="failed"] .tile-waiting { font-weight: 500; color: var(--danger-text); background: rgb(42 28 27 / 0.88); }
+.tile[data-peer="failed"] .tile-spinner { display: none; }
 
 .tile-label {
   position: absolute; left: 8px; bottom: 8px; max-width: calc(100% - 16px); z-index: 2;
@@ -409,6 +468,8 @@ body.in-call :is(.site-header, .site-footer, .skip) { display: none; }
 .person-state svg { width: 16px; height: 16px; }
 .person-state svg.off { color: var(--danger-text); }
 .person-state svg.hand { color: var(--amber); }
+.person-note { display: block; font-size: 12px; color: var(--amber); }
+.person-note.failed { color: var(--danger-text); }
 
 /* ------------------------------------------------------------------ */
 /* Toasts, dialogs, the "meeting is ready" card                        */
@@ -460,6 +521,13 @@ button.toast { cursor: pointer; }
 /* ------------------------------------------------------------------ */
 
 .end-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.end-state {
+  display: inline-flex; align-items: center; gap: 8px; margin: 0 0 16px; padding: 3px 10px; border-radius: 5px;
+  font: 11px var(--mono); color: var(--danger-text); background: #2a1c1b; border: 1px solid #5a2e2c;
+}
+.end-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.end-state[hidden] { display: none; }
+.meet-end h1:focus { outline: none; }
 
 /* ------------------------------------------------------------------ */
 /* Smaller screens                                                     */
@@ -488,6 +556,7 @@ button.toast { cursor: pointer; }
   .ctl span { display: none; }
   .ctl.leave { min-width: 52px; }
   .ctl .badge, .ctl .count { top: 2px; right: 2px; }
+  .call-banner { margin: 4px 8px; }
   #ctl-settings { display: none; }
   .tile { border-radius: 7px; }
   .self-view { --corner-tile: 92px; right: 8px; bottom: 6px; gap: 6px; }

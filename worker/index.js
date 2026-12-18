@@ -4,16 +4,17 @@
 // Worker hands those requests straight to the assets. The only change there
 // is that /meet and /meet/<code> send people to meet.dineshadhi.com.
 //
-// meet.dineshadhi.com is Meet, video calls over Media over QUIC (./meet.js):
+// meet.dineshadhi.com is Meet, video calls over Media over QUIC on moqqy's
+// meet library (./meet.js):
 //
 //   GET  /                     start or join a meeting
-//   GET  /<code>               a meeting
-//   /api/meet…                 meetings, signalling and chat (./meet.js)
+//   GET  /join/<code>          a meeting (old /<code> and /r/<code> links redirect here)
+//   /api/config, /api/meet…    the page's settings, meetings, signalling and chat
 //   /meet/…, /_astro/…, icons  the page's files, from the same assets
 //
 // Anything else on the meet host goes to the same path on dineshadhi.com.
 
-import { CODE_PATTERN, CREATE_ACTION, meetFetch } from "./meet.js";
+import { meetApi, meetConfig, parseCode } from "./meet.js";
 
 export { MeetRoom } from "./meet.js";
 
@@ -21,9 +22,7 @@ export { MeetRoom } from "./meet.js";
 const MAIN_ORIGIN = "https://dineshadhi.com";
 const MEET_ORIGIN = "https://meet.dineshadhi.com";
 
-const DEFAULT_RELAY = "https://draft-18.cloudflare.mediaoverquic.com";
 const TURNSTILE = "https://challenges.cloudflare.com";
-const SITEVERIFY = `${TURNSTILE}/turnstile/v0/siteverify`;
 
 // Only for Meet's responses. The blog's pages keep the headers they had.
 const SECURITY_HEADERS = {
@@ -64,56 +63,6 @@ function json(body, status = 200, extra = {}) {
   );
 }
 
-/**
- * A relay token as pasted into a Worker secret, cleaned up: surrounding
- * whitespace and quotes removed, a "Bearer " prefix dropped, and a whole
- * relay URL cut down to the token after its last slash.
- */
-export function relayToken(value) {
-  let token = String(value ?? "").trim().replace(/^["']|["']$/g, "").trim();
-  token = token.replace(/^bearer\s+/i, "");
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(token)) token = token.replace(/\/+$/, "").split("/").pop();
-  return token;
-}
-
-/**
- * The relay URL Meet hands to everyone in a call, for publishing and
- * subscribing: MEET_RELAY_BASE (a var) plus the MEET_RELAY_TOKEN secret.
- * Without the token, meetings still have chat but no video or sound.
- */
-export function meetRelayUrl(env) {
-  const token = relayToken(env.MEET_RELAY_TOKEN);
-  if (!token) return null;
-  const base = String(env.MEET_RELAY_BASE || DEFAULT_RELAY).trim().replace(/\/+$/, "");
-  return `${base}/${encodeURIComponent(token)}`;
-}
-
-async function verifyTurnstile(env, token, ip) {
-  const form = new FormData();
-  form.append("secret", String(env.TURNSTILE_SECRET_KEY).trim());
-  form.append("response", token);
-  if (ip) form.append("remoteip", ip);
-  try {
-    const r = await fetch(SITEVERIFY, { method: "POST", body: form });
-    const outcome = await r.json();
-    // Cloudflare's test keys report no action, so only a different one fails.
-    return outcome.success === true && (!outcome.action || outcome.action === CREATE_ACTION);
-  } catch {
-    return false;
-  }
-}
-
-function meetTools(env) {
-  return {
-    json,
-    page: (response) => withHeaders(response, { "Cache-Control": "no-cache" }),
-    relayUrl: () => meetRelayUrl(env),
-    // Creating a meeting needs the Turnstile keys; joining one never does.
-    createCheck: () => (env.TURNSTILE_SITE_KEY && env.TURNSTILE_SECRET_KEY ? String(env.TURNSTILE_SITE_KEY).trim() : null),
-    verify: (token, ip) => verifyTurnstile(env, token, ip),
-  };
-}
-
 /** meet.dineshadhi.com, or meet.localhost under `wrangler dev`. */
 export function isMeetHost(hostname) {
   return hostname.startsWith("meet.");
@@ -128,32 +77,84 @@ function isMeetAsset(pathname) {
   );
 }
 
+/** The meeting page in the built site (src/pages/meet/index.astro). */
+export const PAGE_PATH = "/meet/";
+
+/** A meeting's address on the meet host. */
+export const callPath = (code) => `/join/${code}`;
+
 /** Where a meeting link on the main site goes, or null if it is not one. */
 export function meetRedirect(url) {
   const { pathname } = url;
   if (pathname === "/meet" || pathname === "/meet/") return `${MEET_ORIGIN}/`;
-  const m = pathname.match(/^\/meet\/([a-z-]+)\/?$/);
-  if (m && CODE_PATTERN.test(m[1])) return `${MEET_ORIGIN}/${m[1]}`;
-  return null;
+  const m = pathname.match(/^\/meet\/([^/]+)\/?$/);
+  const code = m && parseCode(m[1]);
+  return code ? `${MEET_ORIGIN}${callPath(code)}` : null;
 }
 
-async function meetHost(request, env, url) {
-  const meet = await meetFetch(request, env, url, meetTools(env));
-  if (meet) return meet;
-  if (url.pathname.startsWith("/api/")) return json({ error: "not found" }, 404);
-  if (isMeetAsset(url.pathname)) {
+/**
+ * On the meet host: where an older or loosely typed meeting link goes, or
+ * null. Meetings were at /<code> until Meet moved to /join/<code>, like
+ * Moqqy Meet, whose /r/<code> links are taken too; a code typed with
+ * capitals or without dashes goes to the real one.
+ */
+export function meetPathRedirect(pathname) {
+  const m = pathname.match(/^\/(?:(join|r)\/)?([^/]+)\/?$/);
+  if (!m) return null;
+  const [, prefix, segment] = m;
+  // Files like /favicon.jpg are never meetings.
+  if (!prefix && /\.[a-z0-9]+$/i.test(segment)) return null;
+  const code = parseCode(segment);
+  if (!code) return null;
+  return pathname === callPath(code) ? null : callPath(code);
+}
+
+/** Whether this path shows the meeting page: the home view, or /join/<anything> (the page says if it is not a meeting). */
+function isMeetPage(pathname) {
+  return pathname === "/" || /^\/join\/[^/]+\/?$/.test(pathname);
+}
+
+function decodes(text) {
+  try {
+    decodeURIComponent(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function meetHost(request, env, url, ctx) {
+  const { pathname } = url;
+  if (pathname === "/api/config" || pathname === "/api/meet/config") {
+    if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method not allowed" }, 405, { Allow: "GET" });
+    return json(meetConfig(env));
+  }
+  // A meeting's address with a broken %-escape names no meeting.
+  if (pathname.startsWith("/api/") && !decodes(pathname)) return json({ error: "not found" }, 404);
+  const api = await meetApi(request, env, ctx);
+  // A joined WebSocket (101) goes back as it is.
+  if (api) return api.status === 101 ? api : withHeaders(api, { "Cache-Control": "no-store" });
+  if (pathname.startsWith("/api/")) return json({ error: "not found" }, 404);
+  const to = meetPathRedirect(pathname);
+  if (to) return Response.redirect(`${url.origin}${to}${url.search}`, 301);
+  if (isMeetPage(pathname)) {
+    if (request.method !== "GET" && request.method !== "HEAD") return json({ error: "method not allowed" }, 405, { Allow: "GET" });
+    const page = await env.ASSETS.fetch(new Request(new URL(PAGE_PATH, url), { headers: request.headers }));
+    return withHeaders(page, { "Cache-Control": "no-cache" });
+  }
+  if (isMeetAsset(pathname)) {
     const response = await env.ASSETS.fetch(request);
-    const extra = url.pathname.startsWith("/meet/") ? { "Cache-Control": "public, max-age=300" } : {};
+    const extra = pathname.startsWith("/meet/") ? { "Cache-Control": "public, max-age=300" } : {};
     return withHeaders(response, extra);
   }
   // The blog lives on the main domain.
-  return Response.redirect(`${MAIN_ORIGIN}${url.pathname}${url.search}`, 301);
+  return Response.redirect(`${MAIN_ORIGIN}${pathname}${url.search}`, 301);
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    if (isMeetHost(url.hostname)) return meetHost(request, env, url);
+    if (isMeetHost(url.hostname)) return meetHost(request, env, url, ctx);
     const to = meetRedirect(url);
     if (to) return Response.redirect(to, 302);
     return env.ASSETS.fetch(request);

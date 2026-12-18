@@ -5,9 +5,10 @@
 // (e2e/wrangler.meet.jsonc, as the meet host), then:
 //
 //   1. Ada starts a meeting from / (the pre-join screen in create mode,
-//      with Turnstile's always-pass test key) and lands in the call.
-//   2. Bob opens the meeting's link, sees who is there, picks his name and
-//      joins, on a phone-sized screen.
+//      with Turnstile's always-pass test key) and lands in the call at
+//      /join/<code>.
+//   2. Bob opens the meeting's old-style link (/<code>, which redirects),
+//      sees who is there, picks his name and joins, on a phone-sized screen.
 //   3. Both see each other; chat goes both ways; "joined" lines show in the
 //      chat; turning Ada's camera off and her microphone off shows on Bob's side.
 //   4. With a relay token (MEET_RELAY_TOKEN), media over MoQ too: each
@@ -24,7 +25,8 @@
 // Optional: CHROME (browser path), WRANGLER (command to run wrangler,
 // default "npx wrangler"), MEET_RELAY_TOKEN.
 //
-// Ported from Moqqy Meet's browser test (github.com/dineshadhi/moqqy).
+// The app runs on moqqy's meet library; this follows moqqy-meet's browser
+// test (github.com/dineshadhi/moqqy-meet).
 
 import { spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -88,11 +90,11 @@ async function openPage(url, size) {
   await page.send("Page.enable");
   await page.send("Emulation.setDeviceMetricsOverride", size);
   await page.send("Page.navigate", { url });
-  await waitFor(`${url} to load`, () => page.eval(() => document.readyState === "complete" && !!window.meet).catch(() => false));
+  await waitFor(`${url} to load`, () => page.eval(() => document.readyState === "complete" && !!window.meetApp).catch(() => false));
   return page;
 }
 
-const state = (page) => page.eval(() => window.meet.state());
+const state = (page) => page.eval(() => window.meetApp.state());
 const click = (page, id) => page.eval((id) => document.getElementById(id).click(), id);
 const type = (page, id, value) =>
   page.eval(
@@ -108,7 +110,7 @@ try {
   await waitFor(
     "wrangler dev",
     async () => {
-      const r = await fetch(`${BASE}/api/meet/config`).catch(() => null);
+      const r = await fetch(`${BASE}/api/config`).catch(() => null);
       return r?.ok;
     },
     120_000,
@@ -133,7 +135,7 @@ try {
   const code = adaIn.code;
   log(`meeting ${code} created; Ada is ${adaIn.self.id}`);
   if (!/^[a-hjkmnp-z]{3}-[a-hjkmnp-z]{3}-[a-hjkmnp-z]{3}$/.test(code)) throw new Error(`odd code ${code}`);
-  if (!(await ada.eval(() => location.pathname))?.endsWith(code)) throw new Error("the address bar does not show the meeting");
+  if ((await ada.eval(() => location.pathname)) !== `/join/${code}`) throw new Error("the address bar does not show the meeting");
   if (await ada.eval(() => document.getElementById("ready").hidden)) throw new Error("no 'meeting is ready' card after creating");
   // Alone: her own video sits in the corner and the main view waits for others.
   {
@@ -144,6 +146,7 @@ try {
   // 2. Bob opens the link on a phone.
   const bob = await openPage(`${BASE}/${code}`, PHONE);
   await waitFor("Bob's preview", async () => (await state(bob)).view === "setup");
+  if ((await bob.eval(() => location.pathname)) !== `/join/${code}`) throw new Error("the old link did not go to /join/<code>");
   await waitFor("Bob sees Ada is there", () => bob.eval(() => /Ada Lovelace/.test(document.getElementById("setup-who").textContent)));
   await type(bob, "setup-name", "Bob");
   await sleep(1000);
@@ -202,8 +205,9 @@ try {
     );
     const a = await state(ada);
     if (!a.namespace?.startsWith(`dineshadhi/meet/${code}/`)) throw new Error(`Ada publishes under ${a.namespace}`);
-    if (!a.sending.audio || !a.sending.video) throw new Error("Ada should send audio and video tracks");
-    log(`Ada publishes ${a.namespace} with tracks ${Object.keys(a.sending).join(", ")}`);
+    if (!a.self.sending.includes("audio") || !a.self.sending.includes("video")) throw new Error(`Ada sends ${a.self.sending}`);
+    if (a.banner !== "connected") throw new Error(`Ada's connection banner says ${a.banner}`);
+    log(`Ada publishes ${a.namespace} with tracks ${a.self.sending.join(", ")}`);
     await screenshot(ada, "4-call-desktop");
     await screenshot(bob, "5-call-phone");
   } else {
@@ -249,7 +253,7 @@ try {
   await screenshot(ada, "8-chat-after-leave-desktop");
 
   // A code that was never made.
-  const nobody = await openPage(`${BASE}/abc-def-ghj`, DESKTOP);
+  const nobody = await openPage(`${BASE}/join/abc-def-ghj`, DESKTOP);
   await waitFor("not found", async () => (await state(nobody)).view === "end");
   await sleep(400);
   await screenshot(nobody, "9-not-found-desktop");

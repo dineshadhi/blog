@@ -1,9 +1,10 @@
 ---
 // meet.dineshadhi.com: video calls over Media over QUIC.
 //
-// The Worker (worker/index.js) serves this page at / and /<code> on the meet
-// host. The app itself is plain JavaScript in public/meet/app/, ported from
-// Moqqy Meet (moqqy.com/meet), with the MoQ browser client in public/meet/moqqy/.
+// The Worker (worker/index.js) serves this page at / and /join/<code> on the
+// meet host. The app is plain JavaScript in public/meet/app/, following
+// moqqy-meet's app (github.com/dineshadhi/moqqy-meet), and the calls come
+// from moqqy's meet library, vendored in public/meet/moqqy/.
 import MeetLayout from '../../layouts/MeetLayout.astro';
 import '../../styles/meet.css';
 ---
@@ -54,7 +55,7 @@ import '../../styles/meet.css';
       <div class="writing-list how-list">
         <div class="writing-item"><span>A Durable Object per meeting keeps who is in the call, the chat, and which tracks each person sends.</span><code>signalling</code></div>
         <div class="writing-item"><span>Pictures and sound skip it: each person publishes audio, video and screen tracks to a MoQ relay over WebTransport.</span><code>media</code></div>
-        <div class="writing-item"><span>The browser client is the one from <a class="inline-link" href="https://github.com/dineshadhi/moqqy">moqqy</a>, my Media over QUIC implementation.</span><code>code</code></div>
+        <div class="writing-item"><span>Both halves come from the meet library in <a class="inline-link" href="https://github.com/dineshadhi/moqqy">moqqy</a>, my Media over QUIC implementation, the same one <a class="inline-link" href="https://github.com/dineshadhi/moqqy-meet">moqqy-meet</a> is built on.</span><code>code</code></div>
       </div>
     </section>
   </section>
@@ -77,6 +78,12 @@ import '../../styles/meet.css';
       <p class="eyebrow-sm" id="setup-eyebrow">Meeting</p>
       <h1 id="setup-title">Ready to join?</h1>
       <p class="setup-who" id="setup-who"></p>
+      <div id="setup-relay" class="relay-warning" role="alert" hidden>
+        <strong>Video can't get through on this network</strong>
+        <p>The call's video server could not be reached. Calls need QUIC (UDP port 443), which some Wi-Fi, office and VPN networks block. You can still join and chat, but others may not see or hear you.</p>
+        <p>Try mobile data or another Wi-Fi, or turn off your VPN.</p>
+        <button id="setup-relay-retry" class="button small" type="button">Check again</button>
+      </div>
       <form id="setup-form" class="fields" autocomplete="off">
         <label class="field"><span>Your name</span>
           <input id="setup-name" maxlength="60" autocomplete="nickname" placeholder="How others will see you" required>
@@ -85,6 +92,16 @@ import '../../styles/meet.css';
           <label class="field"><span>Camera</span><select id="setup-camera"></select></label>
           <label class="field"><span>Microphone</span><select id="setup-micsel"></select></label>
         </div>
+        <label class="field"><span>Camera resolution</span>
+          <select id="setup-resolution">
+            <option value="auto">Auto</option>
+            <option value="360">360p</option>
+            <option value="480" selected>480p</option>
+            <option value="720">720p</option>
+            <option value="1080">1080p</option>
+          </select>
+          <small id="setup-resolution-note" class="field-note" hidden>1080p sends the most data, so it can add delay to the call on slower connections.</small>
+        </label>
         <button id="setup-go" class="button primary big" type="submit">Join now</button>
       </form>
       <div id="setup-check" class="bot-check"></div>
@@ -100,8 +117,12 @@ import '../../styles/meet.css';
         <button id="call-code" class="code-pill" type="button" title="Copy the meeting link">
           <svg aria-hidden="true"><use href="#i-link"/></svg><span></span>
         </button>
-        <p id="call-banner" class="call-banner" role="status" hidden></p>
+        <button id="call-sound" class="button small" type="button" hidden>Turn on sound</button>
         <span class="call-clock" id="call-clock"></span>
+      </div>
+      <div id="call-banner" class="call-banner" role="status" aria-atomic="true">
+        <span class="connection-indicator" aria-hidden="true"></span>
+        <div><strong id="connection-title"></strong><span id="connection-detail"></span></div>
       </div>
       <div id="stage" class="call-stage">
         <div id="spot" class="spot" hidden></div>
@@ -174,11 +195,12 @@ import '../../styles/meet.css';
 
   <!-- Left, not found or could not connect -->
   <section id="view-end" class="meet-end page-intro" aria-labelledby="end-title" hidden>
-    <h1 id="end-title">You left the meeting</h1>
+    <p id="end-state" class="end-state" hidden>Disconnected</p>
+    <h1 id="end-title" tabindex="-1">You left the meeting</h1>
     <p id="end-text" class="lead"></p>
     <div class="end-actions">
       <button id="end-rejoin" class="button primary" type="button">Rejoin</button>
-      <a class="button" href="/">Start or join another</a>
+      <a class="button" href="/" id="end-home">Start or join another</a>
     </div>
   </section>
 </MeetLayout>
