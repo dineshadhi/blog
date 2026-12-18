@@ -17,7 +17,7 @@ MIT OR Apache-2.0), the same library and app as
 | `worker/index.js` | The Worker: picks the host, redirects, security headers for Meet |
 | `worker/meet.js` | The library's `/api/meet` handler and `MeetRoom` Durable Object, plus the blog's settings: relay URL, Turnstile for creating, and taking over meetings made before the library |
 | `src/pages/meet/index.astro`, `src/layouts/MeetLayout.astro`, `src/styles/meet.css` | The meeting page, in the blog's header, footer and colours |
-| `public/meet/app/` | The app from moqqy-meet: home, pre-join preview, the call, chat (`meet.js`), the relay check (`relay-check.js`) and how tiles are sized (`fit.js`) |
+| `public/meet/app/` | The app from moqqy-meet: home, pre-join preview, the call, chat (`meet.js`) and how tiles are sized (`fit.js`) |
 | `public/meet/moqqy/` | moqqy's web library (MoQ client and the meet library), copied unchanged by `node scripts/sync-moqqy.mjs`; `--check` tests the copy |
 | `test/` | Unit tests (`npm test`) |
 | `e2e/meet.mjs` | Two people in one meeting in headless Chrome through `wrangler dev`, with screenshots |

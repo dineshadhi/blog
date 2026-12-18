@@ -117,8 +117,6 @@ export function meetConfig(env) {
     turnstileSiteKey: site ?? "",
     maxParticipants: 0,
     media: relay !== null,
-    // For the check before joining that the network lets QUIC through.
-    relayOrigin: relay ? new URL(relay).origin : "",
   };
 }
 
