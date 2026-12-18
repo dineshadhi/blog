@@ -20,7 +20,7 @@
 
 import { Room, isMediaSupported, openCamera, openMicrophone, openScreen, parseCode, CAMERA_CONSTRAINTS } from "/meet/moqqy/meet/index.js";
 import { fitTiles } from "/meet/app/fit.js";
-import { checkRelay } from "/meet/app/relay-check.js";
+import { checkIsReliable, checkRelay } from "/meet/app/relay-check.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -473,7 +473,7 @@ const guestName = randomGuestName();
 let relayCheck = 0;
 async function checkNetwork() {
   const warning = $("setup-relay");
-  if (!supported.media || !config.media || !config.relayOrigin) return (warning.hidden = true);
+  if (!supported.media || !config.media || !config.relayOrigin || !checkIsReliable()) return (warning.hidden = true);
   const run = ++relayCheck;
   const retry = $("setup-relay-retry");
   retry.disabled = true;

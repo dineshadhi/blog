@@ -2,7 +2,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkRelay } from "../public/meet/app/relay-check.js";
+import { checkIsReliable, checkRelay } from "../public/meet/app/relay-check.js";
 
 /** A WebTransport whose ready settles as told, after `ms` on a fake clock. */
 function fakeTransport({ ready, ms = 0, clock }) {
@@ -59,4 +59,10 @@ test("without WebTransport or an https relay address there is nothing to check",
     }
   };
   assert.equal(await checkRelay("https://relay.test", { WebTransport: throws }), "unknown");
+});
+
+test("the check runs only where its answer can be trusted (Chromium)", () => {
+  assert.equal(checkIsReliable({ navigator: { userAgentData: { brands: [] } } }), true);
+  assert.equal(checkIsReliable({ navigator: { userAgent: "Safari" } }), false);
+  assert.equal(checkIsReliable({}), false);
 });

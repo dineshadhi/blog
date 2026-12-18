@@ -10,6 +10,18 @@
 // Copyright the moqqy authors. Licensed under MIT OR Apache-2.0.
 
 /**
+ * Whether this browser's answer to the check can be trusted. Chrome and the
+ * other Chromium browsers turn the token-less session down at once, so a
+ * slow or missing answer there really means a blocked network. Safari can
+ * take longer than the cutoff on a network where calls work fine, so
+ * elsewhere the check is skipped and the call's own banner says so if the
+ * relay can't be reached once you're in.
+ */
+export function checkIsReliable(g = globalThis) {
+  return !!g.navigator?.userAgentData;
+}
+
+/**
  * Resolves "reachable", "blocked" or "unknown" (no WebTransport here, or
  * no relay address to try).
  *
